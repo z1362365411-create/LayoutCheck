@@ -290,8 +290,17 @@ def register(editor=None):
     (_session / "salt.txt").write_text(str(_salt()), encoding="utf-8")
     (_session / "heartbeat").write_text(str(os.getpid()), encoding="ascii")
     atexit.register(_end_session)
-    _timer = pya.QTimer()
-    _timer.timeout = _poll
+    try:
+        from PyQt5.QtCore import QTimer
+    except ImportError:
+        # A host used only by the external EXE can run without PyQt5.
+        _timer = pya.QTimer()
+        _timer.timeout = _poll
+    else:
+        # A pya timeout can enter Python without the GIL while a PyQt dialog
+        # is dispatching events. Use the same Qt binding as the workbench.
+        _timer = QTimer()
+        _timer.timeout.connect(_poll)
     _timer.start(500)
     menu = pya.MainWindow.instance().menu()
     action = pya.Action()

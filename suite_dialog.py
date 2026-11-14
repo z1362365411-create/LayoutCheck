@@ -283,8 +283,3 @@ class PresetDialog(QDialog):
     def _choose(self, *_args):
         if self.path is not None:
             self.accept()
-
-
-def choose_preset(parent, presets, current_name=""):
-    dialog = PresetDialog(parent, presets, current_name)
-    return dialog.path if dialog.exec() == QDialog.Accepted else None

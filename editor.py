@@ -11,13 +11,13 @@ from typing import Optional
 if __package__:
     from .rules import CHECK_TYPES, RuleModel, LYDrcGenerator, available_relations, default_relation, default_report_message
     from .diagrams import RuleDiagramWidget
-    from .suite_dialog import choose_preset, publish_suite
+    from .suite_dialog import PresetDialog, publish_suite
     from .example_library import open_example_files
     from . import drc_workflow as workflow
 else:
     from rules import CHECK_TYPES, RuleModel, LYDrcGenerator, available_relations, default_relation, default_report_message
     from diagrams import RuleDiagramWidget
-    from suite_dialog import choose_preset, publish_suite
+    from suite_dialog import PresetDialog, publish_suite
     from example_library import open_example_files
     import drc_workflow as workflow
 from PyQt5.QtWidgets import (
@@ -25,7 +25,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QLabel, QListWidget, QListWidgetItem,
     QLineEdit, QComboBox, QCheckBox, QDoubleSpinBox,
     QFrame, QSplitter, QScrollArea, QMessageBox, QFileDialog,
-    QGridLayout, QGroupBox, QPlainTextEdit,
+    QGridLayout, QGroupBox, QPlainTextEdit, QDialog, QDialogButtonBox,
     QInputDialog, QMenu, QTabWidget, QBoxLayout, QSizePolicy, QButtonGroup, QShortcut,
 )
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
@@ -454,6 +454,7 @@ class MainWindow(QMainWindow):
         self.preset_dir = app_data / "LayoutCheck" / "presets"
         self.legacy_preset_dir = app_data / "DRC Tool V2" / "presets"
         self.preset_name = ""
+        self._preset_dialog = None
         self._refreshing = False
 
         self._setup_ui()
@@ -980,19 +981,47 @@ class MainWindow(QMainWindow):
                     raise ValueError("规则名称与输出信息应为文本。")
                 if any(x is not None and not isinstance(x, (float, int)) for x in (rule.angle_min, rule.angle_max)):
                     raise ValueError("角度必须填写数值。")
-            if not self._may_replace_rules():
-                return
-            self.rules = rules
-            self.saved_rules = copy.deepcopy(rules)
-            self.preset_name = path.stem if path.parent in (self.preset_dir, self.legacy_preset_dir) else ""
-            self.deck_label.setText(path.stem)
-            self._refresh_list()
-            self.edit_panel.set_rule(None)
-            if self.rules:
-                self.rule_list.setCurrentRow(0)
-            self.statusBar().showMessage(f"已打开 {path}")
         except Exception as e:
-            QMessageBox.critical(self, "打开失败", f"无法读取文件:\n{e}")
+            self._preset_notice("打开失败", f"无法读取文件:\n{e}")
+            return
+        if self.rules == self.saved_rules:
+            self._apply_loaded_rules(path, rules)
+            return
+        self._preset_notice("规则有改动", "打开预设会放弃尚未保存的规则改动。继续吗？",
+                            lambda: self._apply_loaded_rules(path, rules))
+
+    def _preset_notice(self, title, message, on_confirm=None):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        layout = QVBoxLayout(dialog)
+        label = QLabel(message)
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        buttons = QDialogButtonBox(dialog)
+        if on_confirm:
+            buttons.addButton("放弃改动并打开", QDialogButtonBox.AcceptRole).setAutoDefault(False)
+            buttons.addButton("保留改动", QDialogButtonBox.RejectRole).setDefault(True)
+            dialog.accepted.connect(on_confirm)
+        else:
+            buttons.addButton("确定", QDialogButtonBox.AcceptRole)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.setMinimumWidth(340)
+        dialog.open()
+
+    def _apply_loaded_rules(self, path, rules):
+        self.rules = rules
+        self.saved_rules = copy.deepcopy(rules)
+        self.preset_name = path.stem if path.parent in (self.preset_dir, self.legacy_preset_dir) else ""
+        self.deck_label.setText(path.stem)
+        self._refresh_list()
+        self.edit_panel.set_rule(None)
+        if self.rules:
+            self.rule_list.setCurrentRow(0)
+        self.statusBar().showMessage(f"已打开 {path}")
 
     def _file_save(self):
         path, _ = QFileDialog.getSaveFileName(
@@ -1040,10 +1069,24 @@ class MainWindow(QMainWindow):
         self._write_rules(path)
 
     def _open_preset(self):
+        if self._preset_dialog is not None:
+            self._preset_dialog.raise_()
+            self._preset_dialog.activateWindow()
+            return
         presets = {p.stem: p for folder in (self.legacy_preset_dir, self.preset_dir)
                    for p in folder.glob("*.json") if p.is_file()}
-        path = choose_preset(self, presets, self.preset_name)
-        if path:
+        dialog = PresetDialog(self, presets, self.preset_name)
+        self._preset_dialog = dialog
+        dialog.finished.connect(self._preset_finished)
+        # Return to KLayout's event loop so its Python timers can run safely.
+        dialog.open()
+
+    def _preset_finished(self, result):
+        dialog = self._preset_dialog
+        self._preset_dialog = None
+        path = dialog.path if result == QDialog.Accepted else None
+        dialog.deleteLater()
+        if path is not None:
             self._load_rules(path)
 
     def _export_script(self):
