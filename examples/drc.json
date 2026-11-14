@@ -1,0 +1,793 @@
+{
+  "version": "2.0",
+  "rules": [
+    {
+      "check_type": "cd",
+      "rule_name": "01_cd",
+      "enabled": true,
+      "layers": [
+        "12/0"
+      ],
+      "params": {
+        "min_width": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "gap",
+      "rule_name": "02_gap",
+      "enabled": true,
+      "layers": [
+        "14/0",
+        "14/0"
+      ],
+      "params": {
+        "min_gap": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "gap",
+      "rule_name": "03_gap_cross",
+      "enabled": true,
+      "layers": [
+        "16/0",
+        "17/0"
+      ],
+      "params": {
+        "min_gap": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "overlap",
+      "rule_name": "04_overlap",
+      "enabled": true,
+      "layers": [
+        "18/0",
+        "19/0"
+      ],
+      "params": {
+        "min_overlap": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "enclosure",
+      "rule_name": "05_enclosure",
+      "enabled": true,
+      "layers": [
+        "20/0",
+        "21/0"
+      ],
+      "params": {
+        "min_enclosure": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "area",
+      "rule_name": "06_area",
+      "enabled": true,
+      "layers": [
+        "22/0"
+      ],
+      "params": {
+        "min_area": 0.5,
+        "max_area": 2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "density",
+      "rule_name": "07_density",
+      "enabled": true,
+      "layers": [
+        "24/0"
+      ],
+      "params": {
+        "min_density": 25,
+        "max_density": 75,
+        "window_size": 4
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "separation",
+      "rule_name": "08_separation",
+      "enabled": true,
+      "layers": [
+        "26/0"
+      ],
+      "params": {
+        "min_separation": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "notch",
+      "rule_name": "09_notch",
+      "enabled": true,
+      "layers": [
+        "28/0"
+      ],
+      "params": {
+        "min_notch": 0.25
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "angle_inner",
+      "rule_name": "10_angle_inner",
+      "enabled": true,
+      "layers": [
+        "30/0"
+      ],
+      "params": {
+        "min_angle": 240,
+        "max_angle": 300
+      },
+      "relations": {},
+      "output_msg": "",
+      "angle_range_enabled": true,
+      "angle_min": 190,
+      "angle_max": 330
+    },
+    {
+      "check_type": "angle_outer",
+      "rule_name": "11_angle_outer",
+      "enabled": true,
+      "layers": [
+        "32/0"
+      ],
+      "params": {
+        "min_angle": 60,
+        "max_angle": 120
+      },
+      "relations": {},
+      "output_msg": "",
+      "angle_range_enabled": true,
+      "angle_min": 0,
+      "angle_max": 180
+    },
+    {
+      "check_type": "corner_radius",
+      "rule_name": "12_corner_radius",
+      "enabled": true,
+      "layers": [
+        "34/0"
+      ],
+      "params": {
+        "min_radius": 60
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "inside",
+      "rule_name": "13_inside",
+      "enabled": true,
+      "layers": [
+        "36/0",
+        "37/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "outside",
+      "rule_name": "14_outside",
+      "enabled": true,
+      "layers": [
+        "38/0",
+        "39/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "connected",
+      "rule_name": "15_connected",
+      "enabled": true,
+      "layers": [
+        "40/0",
+        "41/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "grid",
+      "rule_name": "16_grid",
+      "enabled": true,
+      "layers": [
+        "42/0"
+      ],
+      "params": {
+        "grid_size": 0.01
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "acute_angle",
+      "rule_name": "17_acute_angle",
+      "enabled": true,
+      "layers": [
+        "44/0"
+      ],
+      "params": {
+        "max_acute_angle": 45
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "hole",
+      "rule_name": "18_hole",
+      "enabled": true,
+      "layers": [
+        "46/0"
+      ],
+      "params": {
+        "min_hole_area": 0.1,
+        "max_hole_area": 1
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "min_edge",
+      "rule_name": "19_min_edge",
+      "enabled": true,
+      "layers": [
+        "48/0"
+      ],
+      "params": {
+        "min_edge_length": 0.1
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "extension",
+      "rule_name": "20_extension",
+      "enabled": true,
+      "layers": [
+        "50/0",
+        "51/0"
+      ],
+      "params": {
+        "min_extension": 0.25
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "self_intersect",
+      "rule_name": "21_self_intersect",
+      "enabled": true,
+      "layers": [
+        "52/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "bbox_size",
+      "rule_name": "22_bbox_size",
+      "enabled": true,
+      "layers": [
+        "54/0"
+      ],
+      "params": {
+        "min_bbox_width": 0.5,
+        "max_bbox_width": 2,
+        "min_bbox_height": 0.5,
+        "max_bbox_height": 2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "non_rectangular",
+      "rule_name": "23_non_rectangular",
+      "enabled": true,
+      "layers": [
+        "56/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "non_rectilinear",
+      "rule_name": "24_non_rectilinear",
+      "enabled": true,
+      "layers": [
+        "58/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "proximity",
+      "rule_name": "25_proximity",
+      "enabled": true,
+      "layers": [
+        "60/0",
+        "61/0"
+      ],
+      "params": {
+        "min_distance": 0.2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "hole",
+      "rule_name": "26_hole_any",
+      "enabled": true,
+      "layers": [
+        "62/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "extension",
+      "rule_name": "27_extension_any",
+      "enabled": true,
+      "layers": [
+        "64/0",
+        "65/0"
+      ],
+      "params": {},
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "area",
+      "rule_name": "28_area_equal",
+      "enabled": true,
+      "layers": [
+        "66/0"
+      ],
+      "params": {
+        "min_area": 1
+      },
+      "relations": {
+        "min_area": "=="
+      },
+      "output_msg": ""
+    },
+    {
+      "check_type": "cd",
+      "rule_name": "29_cd_bounds",
+      "enabled": true,
+      "layers": [
+        "68/0"
+      ],
+      "params": {
+        "min_width": 0.5,
+        "max_width": 2
+      },
+      "relations": {},
+      "output_msg": ""
+    },
+    {
+      "check_type": "area",
+      "rule_name": "30_area_unequal",
+      "enabled": true,
+      "layers": [
+        "70/0"
+      ],
+      "params": {
+        "min_area": 1
+      },
+      "relations": {
+        "min_area": "!="
+      },
+      "output_msg": ""
+    },
+    {
+      "check_type": "area",
+      "rule_name": "31_area_inclusive",
+      "enabled": true,
+      "layers": [
+        "72/0"
+      ],
+      "params": {
+        "min_area": 0.5
+      },
+      "relations": {
+        "min_area": "<="
+      },
+      "output_msg": ""
+    },
+    {
+      "check_type": "bbox_size",
+      "rule_name": "32_bbox_size_inclusive",
+      "enabled": true,
+      "layers": [
+        "74/0"
+      ],
+      "params": {
+        "max_bbox_width": 2
+      },
+      "relations": {
+        "max_bbox_width": ">="
+      },
+      "output_msg": ""
+    }
+  ],
+  "cases": [
+    {
+      "rule_name": "01_cd",
+      "check_type": "cd",
+      "cell": "01_CD",
+      "origin_um": [
+        0,
+        0
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "线宽下限 0.20 µm。左侧线宽 0.10 µm，右侧 0.40 µm。"
+    },
+    {
+      "rule_name": "02_gap",
+      "check_type": "gap",
+      "cell": "02_GAP",
+      "origin_um": [
+        20,
+        0
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "同层间距下限 0.20 µm。左侧 0.10 µm，右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "03_gap_cross",
+      "check_type": "gap",
+      "cell": "03_GAP_CROSS",
+      "origin_um": [
+        40,
+        0
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "跨层间距下限 0.20 µm。左侧 0.10 µm，右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "04_overlap",
+      "check_type": "overlap",
+      "cell": "04_OVERLAP",
+      "origin_um": [
+        60,
+        0
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "重叠下限 0.20 µm。左侧搭接 0.10 µm，右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "05_enclosure",
+      "check_type": "enclosure",
+      "cell": "05_ENCLOSURE",
+      "origin_um": [
+        0,
+        -9
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧内层方块的四边包围量仅 0.10 µm，另一方块完全未被覆盖。右侧包围量 0.50 µm。"
+    },
+    {
+      "rule_name": "06_area",
+      "check_type": "area",
+      "cell": "06_AREA",
+      "origin_um": [
+        20,
+        -9
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "面积允许 0.50～2.00 µm²。左侧两个图形分别为 0.25 和 4.00 µm²，右侧为 1.00 µm²。"
+    },
+    {
+      "rule_name": "07_density",
+      "check_type": "density",
+      "cell": "07_DENSITY",
+      "origin_um": [
+        40,
+        -9
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "四个 4 × 4 µm 窗口依次为 10%、90%、50%、50%。前两个窗口分别越过 25% 和 75% 限值。"
+    },
+    {
+      "rule_name": "08_separation",
+      "check_type": "separation",
+      "cell": "08_SEPARATION",
+      "origin_um": [
+        60,
+        -9
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "独立多边形间距下限 0.20 µm。左侧间距 0.10 µm，右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "09_notch",
+      "check_type": "notch",
+      "cell": "09_NOTCH",
+      "origin_um": [
+        0,
+        -18
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "U 形缺口下限 0.25 µm。左侧缺口 0.10 µm，右侧 0.60 µm。"
+    },
+    {
+      "rule_name": "10_angle_inner",
+      "check_type": "angle_inner",
+      "cell": "10_ANGLE_INNER",
+      "origin_um": [
+        20,
+        -18
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "检查 190°～330° 的凹角，允许 240°～300°。左侧有 315° 和 225° 凹角，右侧为 270°。"
+    },
+    {
+      "rule_name": "11_angle_outer",
+      "check_type": "angle_outer",
+      "cell": "11_ANGLE_OUTER",
+      "origin_um": [
+        40,
+        -18
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "凸角允许 60°～120°。左侧包含小于 60° 的尖角与 135° 倒角；右侧方块为 90°。"
+    },
+    {
+      "rule_name": "12_corner_radius",
+      "check_type": "corner_radius",
+      "cell": "12_CORNER_RADIUS",
+      "origin_um": [
+        60,
+        -18
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "拐角以角度衡量。左侧有小于 60° 的顶角，右侧方块为 90°。"
+    },
+    {
+      "rule_name": "13_inside",
+      "check_type": "inside",
+      "cell": "13_INSIDE",
+      "origin_um": [
+        0,
+        -27
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧 A 部分伸出 B；右侧 A 完全在 B 内。"
+    },
+    {
+      "rule_name": "14_outside",
+      "check_type": "outside",
+      "cell": "14_OUTSIDE",
+      "origin_um": [
+        20,
+        -27
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧 A 与 B 部分重叠；右侧两个图形分离。"
+    },
+    {
+      "rule_name": "15_connected",
+      "check_type": "connected",
+      "cell": "15_CONNECTED",
+      "origin_um": [
+        40,
+        -27
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧 A 与 B 分离；右侧沿一条边接触即满足连接条件。"
+    },
+    {
+      "rule_name": "16_grid",
+      "check_type": "grid",
+      "cell": "16_GRID",
+      "origin_um": [
+        60,
+        -27
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "网格间距为 10 nm。左侧四个顶点沿 X 偏离 5 nm，右侧顶点全部在格点上。"
+    },
+    {
+      "rule_name": "17_acute_angle",
+      "check_type": "acute_angle",
+      "cell": "17_ACUTE_ANGLE",
+      "origin_um": [
+        0,
+        -36
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧三角形的尖角小于 45°；右侧方块为 90°。"
+    },
+    {
+      "rule_name": "18_hole",
+      "check_type": "hole",
+      "cell": "18_HOLE",
+      "origin_um": [
+        20,
+        -36
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "孔面积允许 0.10～1.00 µm²。左侧孔为 0.04 和 1.44 µm²，右侧孔为 0.36 µm²。"
+    },
+    {
+      "rule_name": "19_min_edge",
+      "check_type": "min_edge",
+      "cell": "19_MIN_EDGE",
+      "origin_um": [
+        40,
+        -36
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧斜切边长 50 nm，小于 100 nm 下限；右侧边长 1 µm。"
+    },
+    {
+      "rule_name": "20_extension",
+      "check_type": "extension",
+      "cell": "20_EXTENSION",
+      "origin_um": [
+        60,
+        -36
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "检查 A 超出 B 部分的线宽。左侧 0.10 µm，小于 0.25 µm 下限；右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "21_self_intersect",
+      "check_type": "self_intersect",
+      "cell": "21_SELF_INTERSECT",
+      "origin_um": [
+        0,
+        -45
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧蝴蝶结形边界故意自交；右侧矩形边界简单闭合。"
+    },
+    {
+      "rule_name": "22_bbox_size",
+      "check_type": "bbox_size",
+      "cell": "22_BBOX_SIZE",
+      "origin_um": [
+        20,
+        -45
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "包围盒宽高均允许 0.50～2 µm。左侧两个包围盒为 0.20 × 3 和 3 × 0.20 µm；右侧为 1 × 1 µm。"
+    },
+    {
+      "rule_name": "23_non_rectangular",
+      "check_type": "non_rectangular",
+      "cell": "23_NON_RECTANGULAR",
+      "origin_um": [
+        40,
+        -45
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧 L 形虽然正交但不是矩形；右侧为矩形。"
+    },
+    {
+      "rule_name": "24_non_rectilinear",
+      "check_type": "non_rectilinear",
+      "cell": "24_NON_RECTILINEAR",
+      "origin_um": [
+        60,
+        -45
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "左侧三角形具有斜边；右侧方形边均平行坐标轴。"
+    },
+    {
+      "rule_name": "25_proximity",
+      "check_type": "proximity",
+      "cell": "25_PROXIMITY",
+      "origin_um": [
+        0,
+        -54
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "跨层邻近限值 0.20 µm。左侧间距 0.10 µm；右侧 0.50 µm。"
+    },
+    {
+      "rule_name": "26_hole_any",
+      "check_type": "hole",
+      "cell": "26_HOLE_ANY",
+      "origin_um": [
+        20,
+        -54
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "无面积阈值时标出所有孔。左侧有一个孔，右侧为实心方块。"
+    },
+    {
+      "rule_name": "27_extension_any",
+      "check_type": "extension",
+      "cell": "27_EXTENSION_ANY",
+      "origin_um": [
+        40,
+        -54
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "无延伸量阈值时检查 A 是否超出 B。左侧部分外伸；右侧全部被覆盖。"
+    },
+    {
+      "rule_name": "28_area_equal",
+      "check_type": "area",
+      "cell": "28_AREA_EQUAL",
+      "origin_um": [
+        60,
+        -54
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "等于 1.00 µm² 才标记。左侧正好等于该值，右侧为 1.50 µm²。"
+    },
+    {
+      "rule_name": "29_cd_bounds",
+      "check_type": "cd",
+      "cell": "29_CD_BOUNDS",
+      "origin_um": [
+        0,
+        -63
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "宽度允许 0.50～2 µm。左侧方块边长 0.25 和 3 µm；右侧边长 1 µm。"
+    },
+    {
+      "rule_name": "30_area_unequal",
+      "check_type": "area",
+      "cell": "30_AREA_UNEQUAL",
+      "origin_um": [
+        20,
+        -63
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "面积不等于 1.00 µm² 即标记。左侧 0.50 µm²，右侧恰等于 1.00 µm²。"
+    },
+    {
+      "rule_name": "31_area_inclusive",
+      "check_type": "area",
+      "cell": "31_AREA_INCLUSIVE",
+      "origin_um": [
+        40,
+        -63
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "面积小于或等于 0.50 µm² 即标记，包含左侧恰等于边界的图形。右侧为 1.00 µm²。"
+    },
+    {
+      "rule_name": "32_bbox_size_inclusive",
+      "check_type": "bbox_size",
+      "cell": "32_BBOX_SIZE_INCLUSIVE",
+      "origin_um": [
+        60,
+        -63
+      ],
+      "pass_from_local_x_um": 9.5,
+      "expected": "包围盒宽度大于或等于 2 µm 即标记。左侧恰等于 2 µm，右侧宽 1 µm。"
+    }
+  ]
+}

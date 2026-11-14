@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<klayout-macro>
+ <description>LayoutCheck</description>
+ <category>pymacros</category>
+ <autorun>true</autorun>
+ <show-in-menu>false</show-in-menu>
+ <interpreter>python</interpreter>
+ <text><![CDATA[from pathlib import Path
+import runpy
+
+runpy.run_path(str(Path(__file__).resolve().parents[1] / "bootstrap.py"))
+]]></text>
+</klayout-macro>

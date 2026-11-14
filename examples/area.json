@@ -1,0 +1,250 @@
+{
+  "units": "µm",
+  "top": "AREA_EXAMPLES",
+  "cases": [
+    {
+      "id": "A01",
+      "name": "单层面积比",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        0,
+        0,
+        10,
+        10
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "目标面积 5² = 25 µm²，基准面积 10² = 100 µm²，占比 25%。",
+      "reference": {
+        "target_um2": 25,
+        "base_um2": 100,
+        "ratio_pct": 25.0
+      }
+    },
+    {
+      "id": "A02",
+      "name": "多层目标合并",
+      "layers": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ],
+      "bbox": [
+        15,
+        0,
+        25,
+        10
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "两个不重叠目标分别为 3 × 5 µm 和 5 × 3 µm，占比 (15 + 15) / 100 = 30%。",
+      "reference": {
+        "target_um2": 30,
+        "base_um2": 100,
+        "ratio_pct": 30.0
+      }
+    },
+    {
+      "id": "A03",
+      "name": "目标与基准均跨层交叠",
+      "layers": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ],
+      "bbox": [
+        30,
+        0,
+        40,
+        10
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ],
+        [
+          11,
+          0
+        ]
+      ],
+      "expected": "目标并集 24 + 24 − 12 = 36 µm²；基准并集 60 + 60 − 40 = 80 µm²，占比 45%。",
+      "reference": {
+        "target_um2": 36,
+        "base_um2": 80,
+        "ratio_pct": 45.0
+      }
+    },
+    {
+      "id": "A04",
+      "name": "同层重叠面积去重",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        45,
+        0,
+        55,
+        10
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "目标两块各 4²，共用 2²；(16 + 16 − 4) / 64 = 43.75%。",
+      "reference": {
+        "target_um2": 28,
+        "base_um2": 64,
+        "ratio_pct": 43.75
+      }
+    },
+    {
+      "id": "A05",
+      "name": "两组图层同施正偏置",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        0,
+        -16,
+        10,
+        -6
+      ],
+      "bias": 1,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "单边 +1 µm 后，目标从 2 × 4 变为 4 × 6，基准从 4 × 6 变为 6 × 8，占比 50%。",
+      "reference": {
+        "target_um2": 24,
+        "base_um2": 48,
+        "ratio_pct": 50.0
+      }
+    },
+    {
+      "id": "A06",
+      "name": "基准为空",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        15,
+        -16,
+        25,
+        -6
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "目标面积为 4 µm²，基准面积为零，占比无定义，界面显示 n/a。",
+      "reference": {
+        "target_um2": 4,
+        "base_um2": 0,
+        "ratio_pct": null
+      }
+    },
+    {
+      "id": "A07",
+      "name": "目标面积超过基准",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        30,
+        -16,
+        40,
+        -6
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "目标 6² = 36 µm²，基准 4² = 16 µm²，面积比为 225%。",
+      "reference": {
+        "target_um2": 36,
+        "base_um2": 16,
+        "ratio_pct": 225.0
+      }
+    },
+    {
+      "id": "A08",
+      "name": "10 nm 线阵列",
+      "layers": [
+        [
+          1,
+          0
+        ]
+      ],
+      "bbox": [
+        45,
+        -16,
+        46,
+        -15
+      ],
+      "bias": 0,
+      "base_layers": [
+        [
+          10,
+          0
+        ]
+      ],
+      "expected": "五根 0.01 × 1 µm 细线，总面积 0.05 µm²；基准为 1 µm²，占比 5%。",
+      "reference": {
+        "target_um2": 0.05,
+        "base_um2": 1,
+        "ratio_pct": 5.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<salt-grain>
+ <name>LayoutCheck</name>
+ <title>LayoutCheck</title>
+ <version>2.1.0</version>
+ <doc>Ruby design-rule checks, layer density maps and area ratio analysis.</doc>
+</salt-grain>

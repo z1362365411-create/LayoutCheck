@@ -1,0 +1,306 @@
+"""KLayout GUI-side DRC host. KLayout provides both pya and the Ruby DRC DSL."""
+import atexit
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import traceback
+import uuid
+from xml.etree import ElementTree
+
+import pya
+
+
+_editor = Path(__file__).with_name("LayoutCheck.exe")
+_session = None
+_timer = None
+_actions = []
+_suite_entries = set()
+_window = None
+_running = False
+_heartbeat_at = 0
+
+
+def _open_editor():
+    global _window
+    try:
+        context = ""
+        view = pya.MainWindow.instance().current_view()
+        if view is not None:
+            cv = view.active_cellview()
+            if cv.is_valid() and cv.filename() and Path(cv.filename()).is_file():
+                context = str(Path(cv.filename()).resolve())
+        if not Path(__file__).with_name("editor.py").is_file():
+            # A cold launch from a standalone EXE stages only KLayout-side
+            # files. Its toolbar action reopens the standalone workbench.
+            _launch_external(context)
+            return
+        if _window is None:
+            from .editor import MainWindow, APP_STYLESHEET
+            from .density.app import get_active_layout
+            _window = MainWindow(context, str(_session), current_layout=get_active_layout,
+                                 open_layout=_open_example_view)
+            _window.setStyleSheet(APP_STYLESHEET)
+        elif _window.gds_input.text() != context:
+            _window.gds_input.setText(context)
+            for panel in _window.analysis_pages.values():
+                if panel._source_is_current and not getattr(panel, "_computing", False):
+                    panel._use_current()
+        if _window.isMinimized():
+            _window.showNormal()
+        _window.show()
+        _window.raise_()
+        _window.activateWindow()
+    except Exception as exc:
+        pya.MessageBox.warning("LayoutCheck", str(exc), pya.MessageBox.Ok)
+
+
+def _launch_external(context):
+    if not _editor.is_file():
+        raise FileNotFoundError(f"未找到 LayoutCheck 编辑器。\n{_editor}")
+    command = [str(_editor), "--bridge", str(_session)]
+    if context:
+        command.extend(["--context", context])
+    env = os.environ.copy()
+    for name in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH",
+                 "PYTHONHOME", "PYTHONPATH"):
+        env.pop(name, None)
+    subprocess.Popen(command, cwd=str(_editor.parent), env=env)
+
+
+def _analysis(tool):
+    from .density.app import open_tool
+    return open_tool(tool)
+
+
+def _select_gds(gds):
+    """Prefer the active cellview, including its selected cell and unsaved edits."""
+    mw = pya.MainWindow.instance()
+    gds = Path(gds).resolve()
+    if not gds.is_file():
+        raise FileNotFoundError(f"找不到版图文件 {gds}")
+    for view_index in sorted(range(mw.views()), key=lambda i: i != mw.current_view_index):
+        view = mw.view(view_index)
+        indices = sorted(range(view.cellviews()), key=lambda i: i != view.active_cellview_index)
+        for index in indices:
+            cv = view.cellview(index)
+            if cv.is_valid() and cv.filename() and Path(cv.filename()).resolve() == gds:
+                mw.current_view_index = view_index
+                view.active_cellview_index = index
+                return view, cv
+    cv = mw.load_layout(str(gds), 1)
+    return mw.current_view(), cv
+
+
+def _show_report(view, cv, path):
+    if not path.is_file():
+        raise FileNotFoundError(f"DRC 没有生成结果文件 {path}")
+    # The DRC DSL normally attaches the report itself. Reuse that database.
+    for index in reversed(range(view.num_rdbs())):
+        name = view.rdb(index).filename()
+        if name and Path(name).resolve() == path:
+            break
+    else:
+        database = pya.ReportDatabase(path.stem)
+        database.load(str(path))
+        index = view.add_rdb(database)
+    view.show_rdb(index, cv.index())
+
+
+def _open_example_view(path):
+    view, cv = _select_gds(path)
+    _fit_example(view, cv)
+
+
+def _fit_example(view, cv):
+    top = cv.layout().top_cell()
+    if top is not None:
+        cv.cell = top
+    view.max_hier()
+    view.zoom_fit()
+
+
+def _discard_failed_report(view, path):
+    # KLayout finalizes even an interrupted deck, which can leave an empty
+    # browser/database that looks like a successful zero-violation result.
+    for index in reversed(range(view.num_rdbs())):
+        name = view.rdb(index).filename()
+        if name and Path(name).resolve() == path:
+            view.remove_rdb(index)
+    path.unlink(missing_ok=True)
+
+
+def _status(directory, state, message=""):
+    pending = directory / "status.new"
+    pending.write_text(json.dumps({"state": state, "message": message}, ensure_ascii=False),
+                       encoding="utf-8")
+    pending.replace(directory / "status.json")
+
+
+def _salt():
+    return (Path(pya.Application.instance().application_data_path()) / "salt").resolve()
+
+
+def _digest(label):
+    return sha256(label.casefold().encode("utf-8")).hexdigest()[:20]
+
+
+def refresh_suite(package_path):
+    """Attach newly exported decks using the same item IDs as the Ruby SALT loader."""
+    root = Path(package_path).resolve()
+    if root.parent != _salt():
+        raise ValueError("导出的 DRC 套件不在当前 KLayout 的 SALT 目录")
+    grain = ElementTree.parse(root / "grain.xml").getroot()
+    if (grain.tag != "salt-grain" or grain.findtext("name") != root.name or
+            grain.findtext("doc") != "Ruby DRC suite exported by LayoutCheck"):
+        raise ValueError("当前目录不是 LayoutCheck 导出的 DRC 套件")
+    menu = pya.MainWindow.instance().menu()
+    key = "drcv2_" + _digest(root.name)
+    folder = "tools_menu." + key
+    for path in sorted((root / "rules").glob("rule_*.lydrc")):
+        item = folder + "." + path.stem
+        if path.resolve().parent != root / "rules" or (item in _suite_entries and menu.is_valid(item)):
+            continue
+        deck = pya.Macro(str(path))
+        if (path.stem != "rule_" + _digest(deck.description) or
+                deck.dsl_interpreter != "drc-dsl-xml"):
+            raise ValueError(f"套件中的规则条目格式无效 {path.name}")
+        if not menu.is_menu(folder):
+            menu.insert_menu("tools_menu.end", key, root.name)
+        action = pya.Action()
+        action.title = deck.description
+        # Read the current published file on click. A package can be updated
+        # on disk while this KLayout session and its Tools action stay open.
+        action.on_triggered = lambda target=str(path): pya.Macro(target).run()
+        anchor = folder + ".end"
+        if menu.is_valid(item):
+            # A suite loaded during startup may have captured a Ruby Macro.
+            # Replace it in place on the first refresh of this session.
+            items = menu.items(folder)
+            pos = items.index(item) + 1
+            if pos < len(items):
+                anchor = items[pos]
+            menu.delete_item(item)
+        menu.insert_item(anchor, path.stem, action)
+        _suite_entries.add(item)
+        _actions.append(action)
+
+
+def run_job(directory):
+    global _running
+    directory = Path(directory)
+    job = {}
+    pending_report = None
+    _running = True
+    try:
+        _status(directory, "running")
+        job = json.loads((directory / "job.json").read_text(encoding="utf-8"))
+        view, cv = _select_gds(Path(job["gds"]).resolve())
+        tool = job.get("tool", "drc")
+        if tool == "view":
+            _fit_example(view, cv)
+            _status(directory, "done", "KLayout 已打开示例版图")
+            return
+        if tool in ("density", "area"):
+            _analysis(tool)
+            label = "密度热图" if tool == "density" else "面积占比"
+            _status(directory, "done", f"已打开{label}窗口")
+            return
+        if tool != "drc":
+            raise ValueError(f"未知的 LayoutCheck 工具 {tool}")
+        report = Path(job["report"]).resolve()
+        if report.exists():
+            raise FileExistsError(f"DRC 结果文件已存在 {report}")
+        pending_report = report
+        result = pya.Macro(str(directory / "run.drc")).run()
+        if result:
+            raise RuntimeError(f"KLayout DRC 退出代码 {result}")
+        pending_report = None
+        _show_report(view, cv, report)
+        pya.MainWindow.instance().message(f"DRC 完成 · {report.name}", 6000)
+        _status(directory, "done", str(report))
+    except Exception as exc:
+        error_trace = traceback.format_exc()
+        if pending_report is not None:
+            try:
+                _discard_failed_report(view, pending_report)
+            except Exception as cleanup_error:
+                error_trace += f"清除未完成的结果失败 · {cleanup_error}\n"
+        if "log" in job:
+            try:
+                with Path(job["log"]).open("a", encoding="utf-8") as stream:
+                    stream.write("\n" + error_trace + "\n")
+            except OSError:
+                pass
+        _status(directory, "error", str(exc))
+        pya.MainWindow.instance().message(f"LayoutCheck 运行失败 · {exc}", 10000)
+    finally:
+        _running = False
+
+
+def _poll():
+    global _heartbeat_at
+    if _running:
+        return
+    now = time.monotonic()
+    if now - _heartbeat_at >= 2:
+        (_session / "heartbeat").touch()
+        _heartbeat_at = now
+    for notification in _session.glob("*.suite"):
+        try:
+            refresh_suite(json.loads(notification.read_text(encoding="utf-8"))["package"])
+        except (OSError, ValueError, KeyError, RuntimeError, ElementTree.ParseError) as exc:
+            pya.MainWindow.instance().message(f"DRC 套件菜单刷新失败 · {exc}", 10000)
+        finally:
+            notification.unlink(missing_ok=True)
+        break
+    for request in sorted(_session.glob("*.request")):
+        claimed = request.with_suffix(".processing")
+        try:
+            request.rename(claimed)
+            directory = Path(json.loads(claimed.read_text(encoding="utf-8"))["job"])
+            run_job(directory)
+        except (OSError, ValueError, KeyError) as exc:
+            pya.MainWindow.instance().message(f"DRC 请求读取失败 · {exc}", 10000)
+        finally:
+            claimed.unlink(missing_ok=True)
+        break
+
+
+def _end_session():
+    try:
+        (_session / "heartbeat").unlink(missing_ok=True)
+        (_session / "salt.txt").unlink(missing_ok=True)
+        _session.rmdir()
+    except OSError:
+        pass
+
+
+def register(editor=None):
+    global _session, _timer, _editor
+    if _session is not None:
+        return
+    if editor:
+        _editor = Path(editor)
+    _session = Path(tempfile.gettempdir()) / "layoutcheck" / "sessions" / uuid.uuid4().hex
+    _session.mkdir(parents=True)
+    (_session / "salt.txt").write_text(str(_salt()), encoding="utf-8")
+    (_session / "heartbeat").write_text(str(os.getpid()), encoding="ascii")
+    atexit.register(_end_session)
+    _timer = pya.QTimer()
+    _timer.timeout = _poll
+    _timer.start(500)
+    menu = pya.MainWindow.instance().menu()
+    action = pya.Action()
+    action.title = "LayoutCheck"
+    action.icon_text = "LayoutCheck"
+    action.tool_tip = "LayoutCheck · DRC、密度热图与面积占比"
+    action.icon = str(Path(__file__).with_name("icon.svg"))
+    action.on_triggered = _open_editor
+    # The FabScope entry, when installed, is the visual anchor for our launcher.
+    anchor = "@toolbar.fabscope" if menu.is_valid("@toolbar.fabscope") else "@toolbar.end"
+    menu.insert_item(anchor, "layoutcheck", action)
+    _actions.append(action)
