@@ -241,8 +241,8 @@ def _watch(job, process, session):
         time.sleep(1)
 
 
-def run_drc(rules, gds, bridge=None):
-    return _submit("drc", gds, bridge, LYDrcGenerator.generate(rules))
+def run_drc(rules, gds, bridge=None, *, save_results=True):
+    return _submit("drc", gds, bridge, LYDrcGenerator.generate(rules), save_results)
 
 
 def open_analysis(tool, gds, bridge=None):
@@ -255,7 +255,7 @@ def show_layout(gds, bridge=None):
     return _submit("view", gds, bridge)
 
 
-def _submit(tool, gds, bridge, body=None):
+def _submit(tool, gds, bridge, body=None, save_results=True):
     gds = Path(gds).resolve()
     if not gds.is_file():
         raise FileNotFoundError(f"GDS 文件不存在：{gds}")
@@ -269,16 +269,23 @@ def _submit(tool, gds, bridge, body=None):
         session = next((s for s in sessions.glob("*") if _fresh(s)), None)
     executable = None if session else _klayout_executable()
     job = shared / "jobs" / uuid4().hex
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    stem = f"{gds.stem}_drc_{stamp}_{job.name[:8]}"
-    report = gds.with_name(stem + ".lyrdb")
-    log = gds.with_name(stem + ".log")
     job.mkdir(parents=True)
     try:
         payload = {"tool": tool, "gds": str(gds)}
         if body is not None:
-            (job / "run.drc").write_text(_deck(body, "DRC · " + gds.name, report, log), encoding="utf-8")
-            payload.update(report=str(report), log=str(log))
+            title = "DRC · " + gds.name
+            payload["save_results"] = save_results
+            if save_results:
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                stem = f"{gds.stem}_drc_{stamp}_{job.name[:8]}"
+                report = gds.with_name(stem + ".lyrdb")
+                log = gds.with_name(stem + ".log")
+                script = _deck(body, title, report, log)
+                payload.update(report=str(report), log=str(log))
+            else:
+                # With no filename, KLayout's report channel belongs to the view.
+                script = f"# encoding: UTF-8\nreport({_ruby(title)})\n\n{body.rstrip()}\n"
+            (job / "run.drc").write_text(script, encoding="utf-8")
         (job / "job.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         process = None
         if session:

@@ -545,6 +545,9 @@ class MainWindow(QMainWindow):
         browse = QPushButton("选择文件…")
         browse.clicked.connect(self._browse_gds)
         source.addWidget(browse)
+        self.save_results = QCheckBox("保存 .log 和 .lyrdb")
+        self.save_results.setToolTip("勾选后在 GDS 同目录保存运行日志和标记数据库。")
+        source.addWidget(self.save_results)
         self.run_button = QPushButton("运行 DRC")
         self.run_button.setObjectName("primaryBtn")
         self.run_button.clicked.connect(lambda: self._run())
@@ -894,7 +897,8 @@ class MainWindow(QMainWindow):
         label = {"drc": "DRC", "density": "密度热图", "area": "面积占比"}[kind]
         try:
             if kind == "drc":
-                job = workflow.run_drc(self.rules, path, self.bridge)
+                job = workflow.run_drc(self.rules, path, self.bridge,
+                                       save_results=self.save_results.isChecked())
             else:
                 job = workflow.open_analysis(kind, path, self.bridge)
             self.jobs[Path(job)] = label
@@ -920,7 +924,7 @@ class MainWindow(QMainWindow):
                 self._update_enabled_count()
             if state == "error":
                 self.statusBar().showMessage(f"{label}运行失败")
-                QMessageBox.warning(self, f"{label}运行失败", status.get("message") or "请查看运行日志。")
+                QMessageBox.warning(self, f"{label}运行失败", status.get("message") or "KLayout 未返回错误详情。")
             else:
                 self.statusBar().showMessage(status.get("message") or f"{label}已完成。")
         if not self.jobs:

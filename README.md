@@ -10,7 +10,7 @@ LayoutCheck 把 Ruby DRC、版图密度和图层面积占比放在一个工作�
 
 ### 打开示例版图
 
-选择一个工具，点击窗口右上角 **打开示例版图**。KLayout 会在独立标签页中打开该工具的 GDS；再次打开可复用已有标签页。独立 EXE 在 KLayout 尚未运行时也会自动启动它。示例工作副本保存在 `%LOCALAPPDATA%\LayoutCheck\Examples\`，运行 DRC 后可在该 GDS 旁找到结果。
+选择一个工具，点击窗口右上角 **打开示例版图**。KLayout 会在独立标签页中打开该工具的 GDS；再次打开可复用已有标签页。独立 EXE 在 KLayout 尚未运行时也会自动启动它。示例 GDS 的工作副本保存在 `%LOCALAPPDATA%\LayoutCheck\Examples\`。
 
 | 工具 | 示例内容 | 怎么看结果 |
 | --- | --- | --- |
@@ -26,11 +26,13 @@ LayoutCheck 把 Ruby DRC、版图密度和图层面积占比放在一个工作�
 
 「规则设置」里的几何示意图标出所测量的边、间距或区域。修改图层、比较符或阈值，底部的英文报告文字会同步更新。例如图层 `1/0` 的线宽条件为 `< 0.15 µm` 时，报告显示 `Width on layer 1/0 < 0.15 µm.`。选中「自定义」可改写文字，取消后即恢复自动生成。运行与导出的 DRC 均使用这些描述。
 
-插件默认使用当前 GDS。独立运行时可选择 GDS，点击「运行 DRC」后，程序会复用已加载 LayoutCheck 的 KLayout 会话，或自动启动 KLayout。Ruby DRC 执行后会显示原生 Marker Database Browser，`.lyrdb` 和 `.log` 保存在 GDS 同目录。自定义安装可将 `KLAYOUT_EXE` 设为 KLayout 的可执行文件路径。
+插件默认使用当前 GDS。独立运行时可选择 GDS，点击「运行 DRC」后，程序会复用已加载 LayoutCheck 的 KLayout 会话，或自动启动 KLayout。自定义安装可将 `KLAYOUT_EXE` 设为 KLayout 的可执行文件路径。
+
+Ruby DRC 完成后，KLayout 会打开原生 **Marker Database Browser**。运行按钮旁的 **保存 .log 和 .lyrdb** 默认关闭，此时仅在浏览器中查看结果。需要留档时，在运行前勾选该项，程序会把日志（`.log`）和标记数据库（`.lyrdb`）写入本次运行的 GDS 所在目录。
 
 **发布预设到 Tools**　选择「导出 → 发布到 KLayout Tools 菜单」，输入套件名和菜单项名。默认导出到 SALT，并在已加载 LayoutCheck 的 KLayout 中刷新菜单。用相同套件名和不同菜单项名，可以得到 **Tools → 套件名 → 预设一、预设二……**。每个菜单项执行发布时勾选的规则。复制导出的套件文件夹到另一台机器的 SALT 后，重启 KLayout 即可使用。
 
-「导出 → 导出 Ruby DRC 脚本」可生成 `.drc` 或 `.lydrc`。批处理示例为 `klayout_app.exe -b -r rules.drc -rd input=chip.gds`。
+「导出 → 导出 Ruby DRC 脚本」可生成 `.drc` 或 `.lydrc`。批处理示例为 `klayout_app.exe -b -r rules.drc -rd input=chip.gds`。执行导出的脚本或已发布的 Tools 菜单项时，均会在输入 GDS 所在目录生成 `.log` 和 `.lyrdb`。
 
 ### 密度热图和面积占比
 

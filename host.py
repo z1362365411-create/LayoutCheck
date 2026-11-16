@@ -95,19 +95,20 @@ def _select_gds(gds):
     return mw.current_view(), cv
 
 
-def _show_report(view, cv, path):
-    if not path.is_file():
-        raise FileNotFoundError(f"DRC 没有生成结果文件 {path}")
-    # The DRC DSL normally attaches the report itself. Reuse that database.
+def _job_report(view, previous_names, path, title):
+    # KLayout assigns unique names in each view. Inspect only databases added
+    # by this run, including a partial database the Ruby engine may finalize.
     for index in reversed(range(view.num_rdbs())):
-        name = view.rdb(index).filename()
-        if name and Path(name).resolve() == path:
-            break
-    else:
-        database = pya.ReportDatabase(path.stem)
-        database.load(str(path))
-        index = view.add_rdb(database)
-    view.show_rdb(index, cv.index())
+        db = view.rdb(index)
+        if db.name() in previous_names:
+            continue
+        filename = db.filename()
+        if filename:
+            if path is not None and Path(filename).resolve() == path:
+                return index
+        elif db.description == title:
+            return index
+    return None
 
 
 def _open_example_view(path):
@@ -123,14 +124,36 @@ def _fit_example(view, cv):
     view.zoom_fit()
 
 
-def _discard_failed_report(view, path):
-    # KLayout finalizes even an interrupted deck, which can leave an empty
-    # browser/database that looks like a successful zero-violation result.
-    for index in reversed(range(view.num_rdbs())):
-        name = view.rdb(index).filename()
-        if name and Path(name).resolve() == path:
+def _run_deck(directory, job, view, cv):
+    title = "DRC · " + Path(job["gds"]).name
+    report = Path(job["report"]).resolve() if job.get("save_results", True) else None
+    if report is not None and report.exists():
+        raise FileExistsError(f"DRC 结果文件已存在 {report}")
+    previous_names = {view.rdb(i).name() for i in range(view.num_rdbs())}
+    try:
+        result = pya.Macro(str(directory / "run.drc")).run()
+        if result:
+            raise RuntimeError(f"KLayout DRC 退出代码 {result}")
+    except Exception:
+        index = _job_report(view, previous_names, report, title)
+        if index is not None:
             view.remove_rdb(index)
-    path.unlink(missing_ok=True)
+        if report is not None:
+            report.unlink(missing_ok=True)
+        raise
+
+    index = _job_report(view, previous_names, report, title)
+    if report is not None:
+        if not report.is_file():
+            raise FileNotFoundError(f"DRC 没有生成结果文件 {report}")
+        if index is None:
+            db = pya.ReportDatabase(report.stem)
+            db.load(str(report))
+            index = view.add_rdb(db)
+    elif index is None:
+        raise RuntimeError("DRC 未在当前版图中生成标记数据库。")
+    view.show_rdb(index, cv.index())
+    return report
 
 
 def _status(directory, state, message=""):
@@ -193,7 +216,6 @@ def run_job(directory):
     global _running
     directory = Path(directory)
     job = {}
-    pending_report = None
     _running = True
     try:
         _status(directory, "running")
@@ -211,24 +233,12 @@ def run_job(directory):
             return
         if tool != "drc":
             raise ValueError(f"未知的 LayoutCheck 工具 {tool}")
-        report = Path(job["report"]).resolve()
-        if report.exists():
-            raise FileExistsError(f"DRC 结果文件已存在 {report}")
-        pending_report = report
-        result = pya.Macro(str(directory / "run.drc")).run()
-        if result:
-            raise RuntimeError(f"KLayout DRC 退出代码 {result}")
-        pending_report = None
-        _show_report(view, cv, report)
-        pya.MainWindow.instance().message(f"DRC 完成 · {report.name}", 6000)
-        _status(directory, "done", str(report))
+        report = _run_deck(directory, job, view, cv)
+        message = str(report) if report else "DRC 完成，结果已在 Marker Database Browser 中打开。"
+        pya.MainWindow.instance().message(message, 6000)
+        _status(directory, "done", message)
     except Exception as exc:
         error_trace = traceback.format_exc()
-        if pending_report is not None:
-            try:
-                _discard_failed_report(view, pending_report)
-            except Exception as cleanup_error:
-                error_trace += f"清除未完成的结果失败 · {cleanup_error}\n"
         if "log" in job:
             try:
                 with Path(job["log"]).open("a", encoding="utf-8") as stream:
