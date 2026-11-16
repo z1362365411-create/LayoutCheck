@@ -134,18 +134,21 @@ def _run_deck(directory, job, view, cv):
         result = pya.Macro(str(directory / "run.drc")).run()
         if result:
             raise RuntimeError(f"KLayout DRC 退出代码 {result}")
-    except Exception:
-        index = _job_report(view, previous_names, report, title)
-        if index is not None:
-            view.remove_rdb(index)
-        if report is not None:
-            report.unlink(missing_ok=True)
+        if report is not None and not report.is_file():
+            raise FileNotFoundError(f"DRC 没有生成结果文件 {report}")
+    except Exception as exc:
+        try:
+            index = _job_report(view, previous_names, report, title)
+            if index is not None:
+                view.remove_rdb(index)
+            if report is not None:
+                report.unlink(missing_ok=True)
+        except (OSError, RuntimeError) as cleanup_error:
+            raise RuntimeError(f"{exc}\n清除未完成的结果失败：{cleanup_error}") from exc
         raise
 
     index = _job_report(view, previous_names, report, title)
     if report is not None:
-        if not report.is_file():
-            raise FileNotFoundError(f"DRC 没有生成结果文件 {report}")
         if index is None:
             db = pya.ReportDatabase(report.stem)
             db.load(str(report))
@@ -235,7 +238,7 @@ def run_job(directory):
             raise ValueError(f"未知的 LayoutCheck 工具 {tool}")
         report = _run_deck(directory, job, view, cv)
         message = str(report) if report else "DRC 完成，结果已在 Marker Database Browser 中打开。"
-        pya.MainWindow.instance().message(message, 6000)
+        pya.MainWindow.instance().message(f"DRC 完成 · {report.name}" if report else message, 6000)
         _status(directory, "done", message)
     except Exception as exc:
         error_trace = traceback.format_exc()
