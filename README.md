@@ -65,9 +65,11 @@ JDV 缓存会自动清理。正在拼接的任务、工作台当前结果和 KLa
 
 支持 `SLICE 17`（152.4 mm 正方形）、`ROWS` 的 Y/X 中心坐标和阵列、`AD`/`SF`、全部/指定 mask level、局部 `M` 和全局 `OPTION M` 镜像。拼接按文件声明的边界中心定位，保持原始整数几何和子网格实例；输出网格根据位置与地址单位自动选择。无法精确表达的网格或未知指令会明确报错。多个 mask level 对应独立的 `MASK_L…` 顶层单元，可在 KLayout 的单元列表中切换。
 
+同一个 `CHIP` 可以引用多个 mask level 的图形（含 `$` 续行）；各图形共用后续 `ROWS`，分别保留自己的 `AD`、`SF` 和镜像设置。若一个交付目录只包含部分 mask level 的完整分片，工具只生成资料齐全的 mask，并在页面和转换报告中列明未生成的 level 及缺失文件。公共 `A` 图形必须存在；不会拿另一 level 的文件替代缺失数据，也不会到其他目录自动补文件。
+
 需要含 MEBES reader 的 KLayout。本机 Windows KLayout 0.30.9 已提供该组件；其他发行版若缺失会显示具体提示。这是输入曝光图形的检查视图：曝光机自行生成的时间、编号和专用字体只以注释表示，无法恢复原始 GDS 的器件名称、工艺层或推断最终光罩明暗极性。
 
-格式依据：[KLayout 的 JB/MEBES 说明](https://www.klayout.de/forum/discussion/1870/jb-file)、[CHIP/AD/ROWS 示例](https://www.artwork.com/gdsii/job_array/page6.htm)、[ROWS 中心与坐标顺序](https://patents.google.com/patent/AU2002332649A1/en)、[全局与局部镜像](https://patents.google.com/patent/JP2008145850A/en)。
+格式依据：[KLayout 的 JB/MEBES 说明](https://www.klayout.de/forum/discussion/1870/jb-file)、[CHIP/AD/ROWS 示例](https://www.artwork.com/gdsii/job_array/page6.htm)、[多 mask level 的 CHIP 示例（RIT 讲义第 17 页）](https://diyhpl.us/~nmz787/mems/unorganized/LEC_STEP.pdf#page=17)、[ROWS 中心与坐标顺序](https://patents.google.com/patent/AU2002332649A1/en)、[全局与局部镜像](https://patents.google.com/patent/JP2008145850A/en)。
 
 ## 重新构建 Windows EXE
 

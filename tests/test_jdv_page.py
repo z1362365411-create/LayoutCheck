@@ -120,6 +120,7 @@ class JDVPageTests(unittest.TestCase):
         self.page.set_source(self.source)
         self.finish(state="error", message="Missing PART.00", details="File not found")
         self.assertIn("Missing PART.00", self.page.status.text())
+        self.assertEqual(self.page.summary.text(), "JDV 识别失败")
         self.assertEqual(self.page.status.toolTip(), "File not found")
         self.assertFalse(self.page.busy)
         self.assertFalse(self.page.open_button.isEnabled())
@@ -127,6 +128,69 @@ class JDVPageTests(unittest.TestCase):
         self.assertTrue(self.page.busy)
         self.assertEqual(self.start.call_count, 2)
         self.open_layout.assert_not_called()
+
+    def test_multiple_patterns_and_mask_placements_are_all_displayed(self):
+        self.page.set_source(self.source)
+        inspection = {
+            "jobdeck": str(self.source / "MULTILEVEL.JB"),
+            "patterns": [
+                {"reference": name, "file": str(self.source / (name + ".00")), "bytes": 1024}
+                for name in ("MAIN-A", "MAIN-B", "ALIGN")
+            ],
+            "placements": 12, "total_bytes": 3072,
+        }
+        self.finish(state="running", inspection=inspection, message="Placing masks")
+        self.assertEqual(self.page.file_list.topLevelItemCount(), 3)
+        self.assertEqual(
+            [self.page.file_list.topLevelItem(i).text(1) for i in range(3)],
+            ["MAIN-A.00", "MAIN-B.00", "ALIGN.00"],
+        )
+        self.assertIn("3 个分片", self.page.summary.text())
+        self.assertIn("12 次放置", self.page.summary.text())
+        self.finish(state="error", inspection=inspection, message="Conversion failed")
+        self.assertFalse(self.page.busy)
+        self.assertIn("12 次放置", self.page.summary.text())
+        self.assertEqual(self.page.file_list.topLevelItemCount(), 3)
+        self.assertIn("Conversion failed", self.page.status.text())
+
+    def test_launch_failure_has_terminal_heading(self):
+        self.start.side_effect = OSError("KLayout unavailable")
+        self.page.set_source(self.source)
+        self.assertEqual(self.page.summary.text(), "JDV 任务未启动")
+        self.assertIn("KLayout unavailable", self.page.status.text())
+        self.assertFalse(self.page.busy)
+        self.assertTrue(self.page.retry_button.isEnabled())
+
+    def test_incomplete_level_notice_remains_after_success(self):
+        self.page.set_source(self.source)
+        inspection = {
+            "jobdeck": str(self.source / "TWO_LEVELS.JB"), "patterns": [],
+            "placements": 26, "available_levels": [2], "declared_levels": [1, 2],
+            "excluded_levels": [{"level": 1, "missing_references": ["MAIN-A1-00", "BARCODE-A1-00"]}],
+            "level_titles": {"1": ["OCSR2L6"], "2": ["OCSR2L7"]},
+        }
+        self.finish(state="running", inspection=inspection)
+        self.assertIn("将拼接 L2（OCSR2L7）", self.page.summary.text())
+        self.assertIn("L1 缺 2 个文件，未生成", self.page.summary.text())
+        self.assertIn("MAIN-A1-00", self.page.summary.toolTip())
+        self.assertIn("BARCODE-A1-00", self.page.summary.toolTip())
+        output = self.source.parent / "complete-l2.oas"
+        output.write_bytes(b"test output")
+        self.finish(state="done", inspection=inspection, output=str(output))
+        self.assertIn("已拼接 L2（OCSR2L7）", self.page.summary.text())
+        self.assertIn("L1 缺 2 个文件，未生成", self.page.summary.text())
+        self.assertIn("MAIN-A1-00", self.page.summary.toolTip())
+        self.open_layout.assert_called_once_with(output)
+
+    def test_multiple_complete_levels_explain_cell_selection(self):
+        self.page.set_source(self.source)
+        inspection = {"patterns": [], "available_levels": [1, 2], "declared_levels": [1, 2],
+                      "excluded_levels": [], "level_titles": {"1": ["LOWER"], "2": ["UPPER"]}}
+        self.finish(state="running", inspection=inspection)
+        self.assertIn("将拼接 L1（LOWER）、L2（UPPER）", self.page.summary.text())
+        self.assertTrue(self.page.boundary_note.isVisible())
+        self.assertIn("KLayout 单元列表中右键 MASK_L1、MASK_L2", self.page.boundary_note.text())
+        self.assertIn("设为顶层", self.page.boundary_note.text())
 
     def test_multiple_drop_does_not_start(self):
         mime = QMimeData()

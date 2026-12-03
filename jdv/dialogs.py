@@ -188,7 +188,7 @@ class JDVPage(QWidget):
         self.file_list.setRootIsDecorated(False)
         self.file_list.setAlternatingRowColors(True)
         self.file_list.setUniformRowHeights(True)
-        self.file_list.setMinimumHeight(90)
+        self.file_list.setMinimumHeight(70)
         header = self.file_list.header()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -319,6 +319,7 @@ class JDVPage(QWidget):
         self.result_label.hide()
         self.boundary_note.hide()
         self.summary.setText("正在识别 JB 与分片文件")
+        self.summary.setToolTip("")
         self.progress.setRange(0, 0)
         self._set_message("正在读取 JDV 数据…")
         self._set_busy(True)
@@ -328,6 +329,7 @@ class JDVPage(QWidget):
             self.output_folder_button.setEnabled(True)
         except Exception as exc:
             self._set_busy(False)
+            self.summary.setText("JDV 任务未启动")
             self._set_message(str(exc), error=True)
             return
         self._poll_timer.start()
@@ -345,12 +347,41 @@ class JDVPage(QWidget):
             ])
             item.setToolTip(1, file)
             self.file_list.addTopLevelItem(item)
+        self._render_summary()
+        note = "按 mask 尺度显示曝光图形，标题为检查注释。放置依据分片声明的 BORDER，轮廓线用于定位。"
+        levels = inspection.get("available_levels", [])
+        if len(levels) > 1:
+            cells = "、".join(f"MASK_L{level}" for level in levels)
+            note += f" 在 KLayout 单元列表中右键 {cells}，选择“设为顶层”切换。"
+        self.boundary_note.setText(note)
+        self.boundary_note.setToolTip("设为顶层 · Show as Top" if len(levels) > 1 else "")
+        self.boundary_note.setVisible(bool(inspection.get("warnings")) or len(levels) > 1)
+
+    def _render_summary(self, completed=False):
+        inspection = self._inspection
+        if inspection is None:
+            return
         jobdeck = Path(inspection.get("jobdeck") or self._source).name
         fragments = len(inspection.get("patterns", []))
         placements = inspection.get("placements", 0)
         size = _size_text(inspection.get("total_bytes"))
-        self.summary.setText(f"{jobdeck}  ·  {fragments} 个分片  ·  {placements} 次放置  ·  {size}")
-        self.boundary_note.setVisible(bool(inspection.get("warnings")))
+        text = f"{jobdeck}  ·  {fragments} 个分片  ·  {placements} 次放置  ·  {size}"
+        titles = inspection.get("level_titles", {})
+        available = []
+        for level in inspection.get("available_levels", []):
+            names = titles.get(str(level), [])
+            available.append(f"L{level}" + (f"（{'、'.join(names)}）" if names else ""))
+        scope = [(("已拼接 " if completed else "将拼接 ") + "、".join(available))] if available else []
+        missing = []
+        for excluded in inspection.get("excluded_levels", []):
+            level = excluded["level"]
+            references = excluded.get("missing_references", [])
+            scope.append(f"L{level} 缺 {len(references)} 个文件，未生成")
+            missing.append(f"L{level} 缺少文件\n" + "\n".join(references))
+        if scope:
+            text += "\n" + "；".join(scope)
+        self.summary.setText(text)
+        self.summary.setToolTip("\n\n".join(missing))
 
     def _poll(self):
         try:
@@ -383,6 +414,8 @@ class JDVPage(QWidget):
             self.choose_button.setEnabled(self.job_combo.count() > 0)
         elif state == "done":
             self._complete(result)
+        elif state == "error" and self._inspection is None:
+            self.summary.setText("JDV 识别失败")
         elif state == "cancelled":
             self._set_message("已取消。")
 
@@ -392,6 +425,7 @@ class JDVPage(QWidget):
             self._set_message("拼接进程已结束，但结果文件不存在。", error=True)
             return
         self._output = Path(output)
+        self._render_summary(completed=True)
         self.result_label.setText(f"完整 mask  ·  {self._output.name}")
         self.result_label.setToolTip(str(self._output))
         self.result_label.show()

@@ -17,6 +17,10 @@ class JobdeckError(ValueError):
     pass
 
 
+class MissingPatternError(JobdeckError):
+    pass
+
+
 def number(value):
     result = float(value)
     if not math.isfinite(result):
@@ -36,6 +40,35 @@ def axis_values(value):
         raise JobdeckError('Invalid array count: ' + value)
     exact_start, exact_pitch = Fraction(parts[0]), Fraction(parts[2])
     return [float(exact_start + i * exact_pitch) for i in range(int(count))]
+
+
+def _chip_pattern(fields, chip_id, line_no, rows, index):
+    fields = [value.strip() for value in fields.split(',')]
+    if len(fields) < 3:
+        raise JobdeckError('CHIP must explicitly specify AD')
+    level = re.fullmatch(r'(A|[1-9]\d*)(M?)', fields[0], re.I)
+    if not level:
+        raise JobdeckError('Unsupported level/transform (including reverse tone): ' + fields[0])
+    reference = fields[1]
+    if reference.startswith(('"', "'")) and reference.endswith(reference[0]):
+        reference = reference[1:-1]
+    if not reference or reference in ('.', '..') or re.search(r'[\x00-\x1f\\/:*?"<>|,()]', reference):
+        raise JobdeckError('Invalid pattern reference: ' + fields[1])
+    params = {}
+    for field in fields[2:]:
+        key, sep, value = field.partition('=')
+        key = key.strip().upper()
+        if not sep or key not in ('AD', 'SF') or key in params:
+            raise JobdeckError('Unsupported or duplicate CHIP parameter: ' + field)
+        params[key] = number(value)
+        if params[key] <= 0:
+            raise JobdeckError('AD and SF must be positive')
+    if 'AD' not in params:
+        raise JobdeckError('Missing explicit AD')
+    return {'id': chip_id, 'pattern_index': index, 'level': level[1].upper(),
+            'mirror': bool(level[2]), 'reference': reference,
+            'ad_um': params['AD'], 'sf': params.get('SF', 1.0),
+            'rows': rows, 'line': line_no}
 
 
 def parse_jobdeck(text):
@@ -103,49 +136,34 @@ def parse_jobdeck(text):
                 deck['title_orients'].append({'level': level.upper(), 'kind': kind.upper(),
                     'angle': int(angle), 'x': number(x), 'y': number(y), 'line': line_no})
             elif head == 'CHIP':
-                match = re.fullmatch(r'([^,]+),\s*\(([^()]*)\)\s*,?', body)
-                if not match:
-                    raise JobdeckError('Only one pattern per CHIP is supported: ' + line)
-                chip_id, fields = match.groups()
+                match = re.fullmatch(r'([^,]+),\s*(.+)', body)
+                if not match or not re.fullmatch(
+                        r'\([^()]*\)(?:\s*,?\s*\([^()]*\))*\s*,?', match[2]):
+                    raise JobdeckError('Invalid CHIP pattern list: ' + line)
+                chip_id, patterns = match.groups()
                 chip_id = chip_id.strip()
-                if chip_id.upper() in ids:
+                if not chip_id or chip_id.upper() in ids:
                     raise JobdeckError('Duplicate CHIP ID: ' + chip_id)
                 ids.add(chip_id.upper())
-                fields = [v.strip() for v in fields.split(',')]
-                if len(fields) < 3:
-                    raise JobdeckError('CHIP must explicitly specify AD')
-                level_match = re.fullmatch(r'(A|[1-9]\d*)(M?)', fields[0], re.I)
-                if not level_match:
-                    raise JobdeckError('Unsupported level/transform (including reverse tone): ' + fields[0])
-                reference = fields[1]
-                if reference.startswith(('"', "'")) and reference.endswith(reference[0]):
-                    reference = reference[1:-1]
-                if not reference or reference in ('.', '..') or re.search(r'[\x00-\x1f\\/:*?"<>|,()]', reference):
-                    raise JobdeckError('Invalid pattern reference: ' + fields[1])
-                params = {}
-                for field in fields[2:]:
-                    key, sep, value = field.partition('=')
-                    key = key.strip().upper()
-                    if not sep or key not in ('AD', 'SF') or key in params:
-                        raise JobdeckError('Unsupported or duplicate CHIP parameter: ' + field)
-                    params[key] = number(value)
-                    if params[key] <= 0:
-                        raise JobdeckError('AD and SF must be positive')
-                if 'AD' not in params:
-                    raise JobdeckError('Missing explicit AD')
-                current = {'id': chip_id, 'level': level_match[1].upper(),
-                    'mirror': bool(level_match[2]), 'reference': reference,
-                    'ad_um': params['AD'], 'sf': params.get('SF', 1.0),
-                    'rows': [], 'line': line_no}
-                deck['chips'].append(current)
+                # A CHIP's subsequent ROWS belong to every level-specific
+                # pattern in its parenthesized list, including $ continuations.
+                current = []
+                members = [_chip_pattern(fields, chip_id, line_no, current, index)
+                           for index, fields in enumerate(re.findall(r'\(([^()]*)\)', patterns), 1)]
+                member_levels = [p['level'] for p in members]
+                if len(set(member_levels)) != len(member_levels):
+                    raise JobdeckError('Duplicate mask level within CHIP: ' + chip_id)
+                if len(members) > 1 and 'A' in member_levels:
+                    raise JobdeckError('Mixing A and explicit levels within one CHIP is not supported: ' + chip_id)
+                deck['chips'].extend(members)
             elif head == 'ROWS':
                 if current is None or body.count('/') != 1:
                     raise JobdeckError('ROWS requires a CHIP and Y/X syntax')
                 y_part, x_part = body.split('/')
                 ys, xs = axis_values(y_part), axis_values(x_part)
-                if len(ys) * len(xs) + len(current['rows']) > 100000:
+                if len(ys) * len(xs) + len(current) > 100000:
                     raise JobdeckError('More than 100000 placements in a CHIP')
-                current['rows'].extend({'x': x, 'y': y, 'line': line_no} for y in ys for x in xs)
+                current.extend({'x': x, 'y': y, 'line': line_no} for y in ys for x in xs)
             elif head == 'END' and not body:
                 ended = True
             else:
@@ -180,7 +198,8 @@ def resolve_pattern(directory, reference):
         names.add((reference + '.00').casefold())
     files = [p for p in available if p.name.casefold() in names]
     if len(files) != 1:
-        raise JobdeckError('Pattern {}: expected exactly one file, found {} ({})'.format(
+        error = MissingPatternError if not files else JobdeckError
+        raise error('Pattern {}: expected exactly one file, found {} ({})'.format(
             reference, len(files), ', '.join([reference, *sorted(names)])))
     return files[0]
 
@@ -204,6 +223,12 @@ def output_grid(deck):
     return float(grid)
 
 
+def _active_deck(deck, levels):
+    selected = {'A', *(str(level) for level in levels)}
+    return dict(deck, **{key: [item for item in deck[key] if item['level'] in selected]
+                         for key in ('chips', 'titles', 'title_orients')})
+
+
 def inspect_input(path):
     """Inspect only JB text and file metadata, without loading pattern geometry."""
     path = Path(path).expanduser().resolve()
@@ -219,23 +244,50 @@ def inspect_input(path):
         raise JobdeckError('Choose an existing .JB file or its directory.')
     result = {'jobdecks': [str(p) for p in candidates], 'jobdeck': None,
               'deck': None, 'patterns': [], 'placements': 0, 'total_bytes': 0,
-              'warnings': []}
+              'warnings': [], 'declared_levels': [], 'available_levels': [],
+              'excluded_levels': [], 'level_titles': {}}
     if len(candidates) != 1:
         return result
     path = candidates[0]
     deck = parse_jobdeck(path.read_text(encoding='utf-8-sig'))
-    patterns = {}
+    resolved, missing = {}, set()
     for chip in deck['chips']:
-        source = resolve_pattern(path.parent, chip['reference'])
+        reference = chip['reference']
+        if reference in resolved or reference in missing:
+            continue
+        try:
+            resolved[reference] = resolve_pattern(path.parent, reference)
+        except MissingPatternError:
+            missing.add(reference)
+    levels = deck_levels(deck)
+    excluded, available = [], []
+    for level in levels:
+        required = [c['reference'] for c in deck['chips'] if c['level'] in ('A', str(level))]
+        absent = list(dict.fromkeys(ref for ref in required if ref in missing))
+        if absent:
+            excluded.append({'level': level, 'missing_references': absent})
+        else:
+            available.append(level)
+    omissions = ['Level {} 缺少图形引用 {}，已跳过该层。'.format(
+        item['level'], '、'.join(item['missing_references'])) for item in excluded]
+    if not available:
+        raise JobdeckError('没有可完整拼接的 mask level。\n' + '\n'.join(omissions))
+    active = _active_deck(deck, available)
+    patterns = {}
+    for chip in active['chips']:
+        source = resolved[chip['reference']]
         patterns.setdefault(str(source), {'reference': chip['reference'],
                             'file': str(source), 'bytes': source.stat().st_size})
-    levels = deck_levels(deck)
     result.update(jobdeck=str(path), deck=deck, patterns=list(patterns.values()),
-                  placements=sum(len(c['rows']) * (len(levels) if c['level'] == 'A' else 1)
-                                 for c in deck['chips']),
+                  declared_levels=levels, available_levels=available, excluded_levels=excluded,
+                  level_titles={str(level): [t['text'] for t in deck['titles']
+                                            if t['kind'] == 'MTITLE' and t['level'] in ('A', str(level))]
+                                for level in levels},
+                  placements=sum(len(c['rows']) * (len(available) if c['level'] == 'A' else 1)
+                                 for c in active['chips']),
                   total_bytes=sum(p['bytes'] for p in patterns.values()),
-                  output_dbu_um=output_grid(deck),
-                  warnings=[
+                  output_dbu_um=output_grid(active),
+                  warnings=omissions + [
                       'Shows exposed pattern geometry at mask scale; final mask tone is not inferred.',
                       'Writer-generated titles are inspection annotations, not exact writer glyphs.',
                   ])
@@ -334,7 +386,8 @@ def convert(job_path, output_path, progress=None):
     if report_path.exists():
         raise JobdeckError('Report already exists; choose a new path: ' + str(report_path))
     inspection = inspect_input(job_path)
-    deck = inspection['deck']
+    levels = inspection['available_levels']
+    deck = _active_deck(inspection['deck'], levels)
     sources = {c['reference']: resolve_pattern(job_path.parent, c['reference']) for c in deck['chips']}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if not hasattr(pya.LoadLayoutOptions(), 'mebes_produce_boundary'):
@@ -343,14 +396,17 @@ def convert(job_path, output_path, progress=None):
     emit = progress or (lambda message: print(message, flush=True))
     report = {'status': 'running', 'purpose': 'inspection only', 'source_jobdeck': str(job_path),
               'jobdeck_sha256': sha256(job_path), 'output': str(output_path),
-              'klayout_version': pya.Application.instance().version(), 'jobdeck': deck,
+              'klayout_version': pya.Application.instance().version(), 'jobdeck': inspection['deck'],
+              'declared_levels': inspection['declared_levels'], 'available_levels': levels,
+              'excluded_levels': inspection['excluded_levels'], 'level_titles': inspection['level_titles'],
               'patterns': [], 'placements': [], 'warnings': [], 'validation': {}}
     report['warnings'].extend([
-        'All referenced pattern files are reconstructed; original GDS cell names and process layers cannot be recovered from MEBES.',
+        'All required pattern files for the available mask levels are reconstructed; original GDS cell names and process layers cannot be recovered from MEBES.',
         'MTITLE/TTITLE/NTITLE are recorded as inspection annotations on layer 902/0, not exact mask-writer glyph geometry. Device-generated date/time/serial text is unavailable.',
         'Layer 1/0 contains exposed pattern geometry, not a simulation of the final clear/dark mask after processing.',
         'Placement is based on the MEBES declared BORDER, not the bounding box of occupied geometry.',
     ])
+    report['warnings'].extend(warning for warning in inspection['warnings'] if warning.startswith('Level '))
     if deck['trailer']:
         report['warnings'].append('Recorded and ignored the trailing standalone 1 records after END.')
     # Adopt the largest source database itself. Native cross-layout transfers
@@ -369,7 +425,6 @@ def convert(job_path, output_path, progress=None):
     border_li = layout.layer(pya.LayerInfo(901, 0, 'PATTERN_EXTENTS_GUIDE'))
     plate_li = layout.layer(pya.LayerInfo(900, 0, 'PLATE_OUTLINE_GUIDE'))
     title_li = layout.layer(pya.LayerInfo(902, 0, 'JB_TEXT_ANNOTATIONS'))
-    levels = deck_levels(deck)
     assemblies = {level: layout.create_cell('JB_BEFORE_MIRROR_L{}'.format(level)) for level in levels}
     main_tops = {level: layout.create_cell('MASK_L{}'.format(level)) for level in levels}
     raw_cache = {str(largest): (largest_raw, largest_info)}
@@ -424,7 +479,8 @@ def convert(job_path, output_path, progress=None):
                 assemblies[level].insert(pya.DCellInstArray(wrapper.cell_index(),
                     pya.DTrans(row['x'], row['y'])))
                 final_x = deck['plate_um'][0] - row['x'] if deck['mirror'] else row['x']
-                report['placements'].append({'chip': chip['id'], 'pattern': source_path.name,
+                report['placements'].append({'chip': chip['id'], 'pattern_index': chip['pattern_index'],
+                    'pattern': source_path.name,
                     'level': level, 'jb_line': row['line'], 'jb_center_um': [row['x'], row['y']],
                     'final_center_um': [final_x, row['y']], 'ad_um': chip['ad_um'],
                     'sf': chip['sf'], 'local_mirror_y': chip['mirror'],
@@ -472,7 +528,20 @@ def convert(job_path, output_path, progress=None):
     # The partial output is private to this run, including on concurrent runs.
     temporary = output_path.with_name(output_path.stem + '.' + uuid4().hex + '.partial' + output_path.suffix)
     emit('Write layout: {}'.format(output_path.name))
-    layout.write(str(temporary))
+    if output_path.suffix.lower() == '.oas':
+        # JDV files are disposable viewing caches. Avoid the expensive level-2
+        # neighbor search while preserving native repetition and CBLOCK data.
+        save_options = pya.SaveLayoutOptions()
+        save_options.set_format_from_filename(str(temporary))
+        save_options.oasis_compression_level = 1
+        save_options.oasis_write_cblocks = True
+        save_options.oasis_recompress = False
+        report['output_options'] = {'format': 'OASIS', 'compression_level': 1,
+                                   'write_cblocks': True, 'recompress': False}
+        layout.write(str(temporary), save_options)
+    else:
+        report['output_options'] = {'format': 'GDS2', 'defaults': True}
+        layout.write(str(temporary))
     layout._destroy()
     emit('Verify layout round trip')
     verify = pya.Layout(False)
