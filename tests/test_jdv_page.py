@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PyQt5.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
@@ -37,6 +37,10 @@ class JDVPageTests(unittest.TestCase):
         start = patch.object(dialogs.runner, "start", return_value=self.job)
         self.start = start.start()
         self.addCleanup(start.stop)
+        for name in ("unpin", "cleanup"):
+            guard = patch.object(dialogs.cache, name)
+            setattr(self, name, guard.start())
+            self.addCleanup(guard.stop)
 
     def dispose(self):
         self.page._poll_timer.stop()
@@ -181,6 +185,8 @@ class JDVPageTests(unittest.TestCase):
             show.assert_called_once_with(output, None, readonly=True)
             self.assertEqual(self.page._view_job, view_job)
             self.job.cancel.assert_not_called()
+            self.unpin.assert_not_called()
+            self.cleanup.assert_not_called()
             for state in ("error", "done"):
                 (view_job / "status.json").write_text(
                     '{"state": "' + state + '"}', encoding="utf-8")
@@ -194,6 +200,7 @@ class JDVPageTests(unittest.TestCase):
                     self.assertTrue(self.page.busy)
             self.page.set_source(self.source / "another")
             self.assertEqual(self.start.call_count, 2)
+            self.unpin.assert_called_once_with(self.job.directory, owner="ui")
             self.page._poll_view()
             self.assertTrue(self.page.busy)
             self.assertIn("正在读取", self.page.status.text())
@@ -205,3 +212,44 @@ class JDVPageTests(unittest.TestCase):
         with patch.object(dialogs.QDesktopServices, "openUrl", return_value=True) as open_url:
             self.page.output_folder_button.click()
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), self.job.directory)
+
+    def test_current_result_cache_is_retained_until_next_task(self):
+        output = self.source.parent / "mask.oas"
+        output.write_bytes(b"test output")
+        self.page.set_source(self.source)
+        self.finish(state="done", output=str(output))
+        self.assertTrue(self.page.shutdown())
+        self.unpin.assert_not_called()
+        self.cleanup.assert_not_called()
+        self.assertEqual(self.page._output, output)
+
+        next_job = Mock(directory=self.source.parent / "next-cache")
+        self.start.return_value = next_job
+        order = Mock()
+        order.attach_mock(self.unpin, "unpin")
+        order.attach_mock(self.cleanup, "cleanup")
+        order.attach_mock(self.start, "start")
+        order.reset_mock()
+        self.page.set_source(self.source / "next")
+        self.assertEqual(order.mock_calls, [
+            call.unpin(self.job.directory, owner="ui"), call.cleanup(),
+            call.start(str(self.source / "next"), jobdeck=None),
+        ])
+        self.assertEqual(self.page._directory, next_job.directory)
+        self.assertTrue(self.page.busy)
+
+    def test_cancelled_and_failed_logs_remain_until_retry(self):
+        self.page.set_source(self.source)
+        for state in ("cancelled", "error"):
+            with self.subTest(state=state):
+                self.finish(state=state, message="Cancelled or failed")
+                self.assertTrue(self.page.shutdown())
+                self.assertEqual(self.page._directory, self.job.directory)
+                self.assertTrue(self.page.output_folder_button.isEnabled())
+                self.unpin.assert_not_called()
+                self.cleanup.assert_not_called()
+                self.page.retry_button.click()
+                self.unpin.assert_called_once_with(self.job.directory, owner="ui")
+                self.cleanup.assert_called_once_with()
+                self.unpin.reset_mock()
+                self.cleanup.reset_mock()

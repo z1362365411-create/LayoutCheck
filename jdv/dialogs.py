@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
     QFileDialog, QSizePolicy,
 )
 
-from . import runner
+from . import cache, runner
 
 
 _STYLE = """
@@ -148,7 +148,7 @@ class JDVPage(QWidget):
         self.folder_button.clicked.connect(lambda: self._browse(True))
         source_row.addWidget(self.folder_button)
         source_box.addLayout(source_row)
-        hint = QLabel("按 JB 的放置、阵列和变换拼接，完成后自动在 KLayout 打开。结果保存到应用缓存目录。")
+        hint = QLabel("按 JB 的放置、阵列和变换拼接，完成后自动在 KLayout 打开。缓存会自动清理；需留档请从输出文件夹复制。")
         hint.setObjectName("jdvHint")
         hint.setWordWrap(True)
         source_box.addWidget(hint)
@@ -306,6 +306,9 @@ class JDVPage(QWidget):
     def _start(self, jobdeck=None):
         if self.busy:
             return
+        if self._directory is not None:
+            cache.unpin(self._directory, owner="ui")
+            cache.cleanup()
         self._output = None
         self._inspection = None
         self._view_timer.stop()

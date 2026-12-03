@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 from uuid import uuid4
+from . import cache
 
 if "." in __package__:
     from .. import drc_workflow as workflow
@@ -13,12 +14,13 @@ else:
 
 
 class ConversionJob:
-    def __init__(self, directory, process):
+    def __init__(self, directory, process, manage_cache=False):
         self.directory = directory
         self.process = process
         self._cancel_at = None
         self._finished = None
         self._cleanup_errors = []
+        self._manage_cache = manage_cache
         self._status = {"state": "running", "message": "正在检查 JDV 目录…",
                         "log": str(directory / "conversion.log")}
 
@@ -88,6 +90,15 @@ class ConversionJob:
                 self._finished = self._status.copy()
             except (OSError, ValueError, KeyError) as exc:
                 self._finished = self._failure(f"无法确认拼接结果：{exc}")
+        if self._manage_cache:
+            cache.unpin(self.directory, owner="worker", pid=self.process.pid)
+            try:
+                pending = self.directory / "status.tmp"
+                pending.write_text(json.dumps(self._finished, ensure_ascii=False), encoding="utf-8")
+                pending.replace(self.directory / "status.json")
+            except OSError:
+                pass
+            cache.cleanup(protected=(self.directory,))
         return self._finished.copy()
 
 
@@ -96,10 +107,10 @@ def start(source, jobdeck=None):
     source = str(source).strip().strip('"')
     if not source:
         raise ValueError("请选择 JDV 目录或 .JB 文件")
-    cache = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "LayoutCheck" / "JDV"
-    directory = (cache / uuid4().hex).resolve()
+    cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "LayoutCheck" / "JDV"
+    directory = (cache_root / uuid4().hex).resolve()
     directory.mkdir(parents=True)
-    request = {"source": str(Path(source).expanduser().absolute()),
+    request = {"cache_schema": 1, "source": str(Path(source).expanduser().absolute()),
                "jobdeck": str(Path(jobdeck).expanduser().absolute()) if jobdeck else None}
     (directory / "request.json").write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
     worker = Path(__file__).with_name("worker.py")
@@ -107,6 +118,36 @@ def start(source, jobdeck=None):
     options = {"cwd": str(directory), "stderr": subprocess.STDOUT}
     if os.name == "nt":
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
-    with (directory / "conversion.log").open("wb") as stream:
-        process = workflow._launch(workflow._klayout_executable(), command, stdout=stream, **options)
-    return ConversionJob(directory, process)
+    process = None
+    try:
+        if not cache.pin(directory):
+            raise OSError("暂时无法保护本次缓存，请稍后重试。")
+        cache.cleanup(protected=(directory,))
+        with (directory / "conversion.log").open("wb") as stream:
+            process = workflow._launch(workflow._klayout_executable(), command, stdout=stream, **options)
+        # Preserve process ownership even if creating the worker pin fails.
+        request["worker_pid"] = process.pid
+        pending = directory / "request.tmp"
+        pending.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        pending.replace(directory / "request.json")
+        if not cache.pin(directory, owner="worker", pid=process.pid):
+            raise OSError("暂时无法保护转换进程的缓存，请稍后重试。")
+    except Exception as exc:
+        if process is not None:
+            try:
+                process.terminate()
+                process.wait(timeout=1)
+            except OSError:
+                pass
+            except subprocess.TimeoutExpired:
+                # Keep the UI pin if shutdown has not yet completed.
+                raise
+        try:
+            (directory / "status.json").write_text(
+                json.dumps({"state": "error", "message": str(exc)}), encoding="utf-8")
+        except OSError:
+            pass
+        cache.unpin(directory)
+        cache.cleanup()
+        raise
+    return ConversionJob(directory, process, manage_cache=True)

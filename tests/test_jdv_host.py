@@ -84,6 +84,20 @@ def _check_host(root):
     assert not main.current_view().active_cellview().layout().is_editable()
     assert old_cv.layout().is_editable()
 
+    # Switching to another UI task releases its pin, while the native view
+    # must retain the backing OAS until the user closes that view.
+    cache = import_module(host.__name__ + ".jdv.cache")
+    directory = page._output.parent
+    cache.unpin(directory, owner="ui")
+    cache.cleanup()
+    assert page._output.is_file()
+    main.close_current_view()
+    host._refresh_jdv_pins()
+    assert not directory.exists(), list(directory.iterdir()) if directory.exists() else []
+    assert main.views() == 1
+    assert old_cv.layout().is_editable()
+    assert old_cv.cell.name == "PATTERN"
+
 
 class JdvHost(unittest.TestCase):
     def test_page_conversion_and_readonly_view_in_editable_session(self):

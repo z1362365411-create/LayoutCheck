@@ -22,6 +22,8 @@ _suite_entries = set()
 _window = None
 _running = False
 _heartbeat_at = 0
+_jdv_pins = set()
+_jdv_loading = set()
 
 
 def _open_editor():
@@ -100,26 +102,66 @@ def _select_jdv(path):
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"找不到拼接版图 {path}")
+    from .jdv import cache
+    directory = path.parent
+    if not cache.pin(directory, owner="view"):
+        raise RuntimeError("暂时无法保护 JDV 缓存，请稍后重新打开。")
+    _jdv_pins.add(directory)
+    _jdv_loading.add(directory)
     name = "JDV · " + str(path)
+    main = pya.MainWindow.instance()
+    try:
+        for index in range(main.views()):
+            view = main.view(index)
+            for cellview_index in range(view.cellviews()):
+                cv = view.cellview(cellview_index)
+                if (cv.is_valid() and not cv.layout().is_editable()
+                        and cv.layout_handle().name == name):
+                    main.current_view_index = index
+                    view.active_cellview_index = cellview_index
+                    return view, cv
+        layout = pya.Layout(False)
+        layout.read(str(path))
+        index = main.create_view()
+        main.current_view_index = index
+        view = main.view(index)
+        view.enable_edits(False)
+        cv = view.cellview(view.show_layout(layout, False))
+        cv.layout_handle().name = name
+        return view, cv
+    finally:
+        _jdv_loading.discard(directory)
+        _refresh_jdv_pins()
+
+
+def _refresh_jdv_pins():
+    """Retain cached files while native views are loading or still open."""
+    global _jdv_pins
+    if not _jdv_pins and not _jdv_loading:
+        return
+    from .jdv import cache
+    directories = set(_jdv_loading)
     main = pya.MainWindow.instance()
     for index in range(main.views()):
         view = main.view(index)
-        for cellview_index in range(view.cellviews()):
-            cv = view.cellview(cellview_index)
-            if (cv.is_valid() and not cv.layout().is_editable()
-                    and cv.layout_handle().name == name):
-                main.current_view_index = index
-                view.active_cellview_index = cellview_index
-                return view, cv
-    layout = pya.Layout(False)
-    layout.read(str(path))
-    index = main.create_view()
-    main.current_view_index = index
-    view = main.view(index)
-    view.enable_edits(False)
-    cv = view.cellview(view.show_layout(layout, False))
-    cv.layout_handle().name = name
-    return view, cv
+        for cv_index in range(view.cellviews()):
+            cv = view.cellview(cv_index)
+            if not cv.is_valid():
+                continue
+            name = cv.layout_handle().name
+            if name.startswith("JDV · "):
+                try:
+                    directories.add(Path(name[len("JDV · "):]).resolve().parent)
+                except (OSError, ValueError):
+                    continue
+    for directory in directories - _jdv_pins:
+        cache.pin(directory, owner="view")
+    released = _jdv_pins - directories
+    for directory in released:
+        cache.unpin(directory, owner="view")
+    _jdv_pins = directories
+    if released:
+        cache.cleanup(protected=directories)
 
 
 def _open_jdv_view(path):
@@ -295,6 +337,7 @@ def _poll():
     if now - _heartbeat_at >= 2:
         (_session / "heartbeat").touch()
         _heartbeat_at = now
+        _refresh_jdv_pins()
     for notification in _session.glob("*.suite"):
         try:
             refresh_suite(json.loads(notification.read_text(encoding="utf-8"))["package"])
@@ -352,7 +395,7 @@ def register(editor=None):
     action = pya.Action()
     action.title = "LayoutCheck"
     action.icon_text = "LayoutCheck"
-    action.tool_tip = "LayoutCheck · DRC、密度热图与面积占比"
+    action.tool_tip = "LayoutCheck · DRC、密度热图、面积占比与 JDV"
     action.icon = str(Path(__file__).with_name("icon.svg"))
     action.on_triggered = _open_editor
     # The FabScope entry, when installed, is the visual anchor for our launcher.

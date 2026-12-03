@@ -297,6 +297,7 @@ def _submit(tool, gds, bridge, body=None, save_results=True, *, readonly=False):
             for name in ("bootstrap.py", "host.py", "icon.svg"):
                 shutil.copyfile(assets / name, job / name)
             shutil.copytree(assets / "density", job / "density", ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(assets / "jdv", job / "jdv", ignore=shutil.ignore_patterns("__pycache__"))
             args = ["-rd", "drc_v2_job=" + str(job)]
             if getattr(sys, "frozen", False):
                 args += ["-rd", "drc_v2_editor=" + sys.executable]
