@@ -265,8 +265,11 @@ def _submit(tool, gds, bridge, body=None, save_results=True, *, readonly=False):
         session = Path(bridge)
         if not _fresh(session):
             raise RuntimeError("启动编辑器的 KLayout 会话已关闭或正忙，请稍后重试或重新打开编辑器。")
+        if readonly and not (session / "jdv-export-view").is_file():
+            raise RuntimeError("请重启 KLayout，以便从新版 LayoutCheck 打开已导出的 JDV 结果。")
     else:
-        session = next((s for s in sessions.glob("*") if _fresh(s)), None)
+        session = next((s for s in sessions.glob("*")
+                        if _fresh(s) and (not readonly or (s / "jdv-export-view").is_file())), None)
     executable = None if session else _klayout_executable()
     job = shared / "jobs" / uuid4().hex
     job.mkdir(parents=True)

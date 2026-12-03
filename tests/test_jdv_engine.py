@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT))
 from drc_workflow import _klayout_executable
 from jdv.engine import (
     JobdeckError, hierarchy_shape_count, inspect_input, output_grid,
-    parse_jobdeck, resolve_pattern,
+    parse_jobdeck, resolve_pattern, validate_stream_envelope,
+    _destination_path, _publish_exclusive,
 )
 
 
@@ -38,6 +39,56 @@ END
 
 
 class JobdeckParser(unittest.TestCase):
+    def test_stream_completion_rejects_truncation_and_invalid_headers(self):
+        import klayout.db as db
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            layout = db.Layout(False)
+            top = layout.create_cell('TOP')
+            top.shapes(layout.layer(1, 0)).insert(db.Box(0, 0, 100, 200))
+            for extension in ('oas', 'gds'):
+                output = root / ('mask.' + extension)
+                layout.write(str(output))
+                self.assertTrue(validate_stream_envelope(output)['end_record_valid'])
+                data = output.read_bytes()
+                for damaged in (data[:-1], data[:-16], b'bad!' + data[4:], data[:8]):
+                    output.write_bytes(damaged)
+                    with self.subTest(extension=extension, size=len(damaged)), self.assertRaises(JobdeckError):
+                        validate_stream_envelope(output)
+
+    def test_exclusive_publish_never_replaces_an_existing_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage, target = root / 'partial.oas', root / 'mask.oas'
+            stage.write_bytes(b'new result')
+            target.write_bytes(b'old result')
+            with self.assertRaises(FileExistsError):
+                _publish_exclusive(stage, target)
+            self.assertEqual(target.read_bytes(), b'old result')
+            self.assertEqual(stage.read_bytes(), b'new result')
+            next_target = root / 'mask_2.oas'
+            self.assertEqual(_publish_exclusive(stage, next_target), next_target)
+            self.assertFalse(stage.exists())
+            self.assertEqual(next_target.read_bytes(), b'new result')
+
+    def test_destination_keeps_leaf_link_inside_requested_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            outside = root / 'other'
+            outside.mkdir()
+            link = root / 'mask.oas'
+            try:
+                link.symlink_to(outside / 'missing.oas')
+            except OSError:
+                self.skipTest('Creating symbolic links requires Windows developer mode')
+            self.assertEqual(_destination_path(link), root / 'mask.oas')
+            self.assertTrue(os.path.lexists(_destination_path(link)))
+            with self.assertRaises(FileExistsError):
+                stage = root / 'partial.oas'
+                stage.write_bytes(b'new result')
+                _publish_exclusive(stage, link)
+            self.assertFalse((outside / 'missing.oas').exists())
+
     def test_multiple_patterns_share_rows_and_keep_independent_parameters(self):
         deck = parse_jobdeck(MULTI)
         first, second = deck["chips"][1:]
@@ -217,7 +268,7 @@ job.write_text(DECK.replace('CHIP ASYM', first + 'CHIP ASYM'), encoding='utf-8')
 for extension in ('oas', 'gds'):
     destination = root / ('out_' + extension + '.' + extension)
     messages = []
-    report = convert(job, destination, progress=messages.append)
+    report = convert(job, destination, progress=messages.append, validation='full')
     assert messages[0] == 'Read ABCDEFGHI.00', messages
     assert 'Move pattern hierarchy: ABCDEFGHI.00' not in messages
     assert 'Move pattern hierarchy: SMALL.00' in messages
@@ -238,6 +289,121 @@ for extension in ('oas', 'gds'):
     assert len(boxes) == 2, boxes
     assert any(max(abs(a-b) for a,b in zip(actual,expected)) < 1e-9 for actual in boxes), boxes
     assert report['validation']['round_trip_passed']
+    assert report['validation']['level'] == 'full' and report['validation']['passed']
+    assert all('sha256' in pattern for pattern in report['patterns'])
+(root/'passed.txt').write_text('OK')
+""".replace("PROJECT", repr(str(ROOT))).replace("WORK", repr(str(root)))
+                              .replace("DECK", repr(BASE)), encoding="utf-8")
+            result = subprocess.run(
+                [str(executable), "-b", "-r", str(script)],
+                env=dict(os.environ, KLAYOUT_HOME=str(root / "home")),
+                capture_output=True, timeout=45,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            self.assertTrue((root / "passed.txt").exists(), result.stderr.decode(errors="replace"))
+
+    def test_native_fast_conversion_reuses_inspection_and_publishes_exclusively(self):
+        try:
+            executable = _klayout_executable()
+        except FileNotFoundError:
+            self.skipTest("Desktop KLayout required")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "fast.py"
+            script.write_text("""
+import json, sys
+from pathlib import Path
+import pya
+sys.path.insert(0, PROJECT)
+import jdv.engine as engine
+root=Path(WORK).resolve()
+source=pya.Layout(False)
+source.dbu=.001
+top=source.create_cell('TOP')
+top.shapes(source.layer(65000,0)).insert(pya.Box(0,0,100,100))
+top.shapes(source.layer(1,0)).insert(pya.Box(1,2,30,40))
+stream=root/'source.gds'
+source.write(str(stream))
+stream.rename(root/'ABCDEFGHI.00')
+source._destroy()
+job=root/'job.JB'
+job.write_text(DECK,encoding='utf-8')
+inspection=engine.inspect_input(job)
+intended=root/'job_check.oas'
+intended.write_bytes(b'existing user output')
+try:
+    engine.convert(job,intended)
+except engine.JobdeckError:
+    pass
+else:
+    raise AssertionError('Default convert would overwrite an existing output')
+old_inspect,old_count,old_hash=engine.inspect_input,engine.hierarchy_shape_count,engine.sha256
+def unexpected(*args,**kwargs):
+    raise AssertionError('Fast conversion repeated inspection or expanded-shape traversal')
+def small_hash(path):
+    assert path.suffix.lower()=='.jb','Fast conversion reread the full pattern for hashing'
+    return old_hash(path)
+engine.inspect_input=unexpected
+engine.hierarchy_shape_count=unexpected
+engine.sha256=small_hash
+native_layout=pya.Layout
+reads=[]
+class CountedLayout(native_layout):
+    def read(self,path,*args):
+        reads.append(Path(path).name)
+        return super().read(path,*args)
+pya.Layout=CountedLayout
+stage=root/('.layoutcheck-'+'1'*32+'.partial.oas')
+report_path=root/'cache'/'job_check.report.json'
+actual=root/'job_check_2.oas'
+publications=[]
+def publish(temporary,destination):
+    assert temporary==stage and destination==intended
+    assert engine.validate_stream_envelope(temporary)['end_record_valid']
+    publications.append(temporary)
+    return engine._publish_exclusive(temporary,actual)
+report=engine.convert(job,intended,inspection=inspection,temporary_path=stage,
+                      report_path=report_path,publish=publish)
+assert reads==['ABCDEFGHI.00'],reads
+assert len(publications)==1 and not stage.exists()
+assert intended.read_bytes()==b'existing user output'
+assert report['output']==str(actual) and report['output_bytes']==actual.stat().st_size
+assert json.loads(report_path.read_text(encoding='utf-8'))==report
+assert report['validation']['passed'] and report['validation']['level']=='structural'
+assert report['validation']['round_trip_passed'] is False
+assert report['validation']['source_sha256_computed'] is False
+assert 'after_readback' not in report['validation']
+assert all('hierarchical_shapes' not in item for item in report['validation']['before_export'].values())
+pya.Layout=native_layout
+engine.inspect_input,engine.hierarchy_shape_count,engine.sha256=old_inspect,old_count,old_hash
+result=pya.Layout(False)
+result.read(str(actual))
+assert result.cell('MASK_L1') is not None
+result._destroy()
+# A stream-completion failure must happen before publishing anything.
+old_validate=engine.validate_stream_envelope
+def broken(path):
+    raise engine.JobdeckError('simulated incomplete stream')
+engine.validate_stream_envelope=broken
+calls=[]
+try:
+    engine.convert(job,root/'broken.oas',inspection=inspection,
+                   publish=lambda *args:calls.append(args))
+except engine.JobdeckError as error:
+    assert 'incomplete' in str(error)
+else:
+    raise AssertionError('Incomplete stream was accepted')
+assert not calls and not (root/'broken.oas').exists() and not (root/'broken.report.json').exists()
+engine.validate_stream_envelope=old_validate
+# Metadata inspection reused after a source change is rejected before any read.
+with (root/'ABCDEFGHI.00').open('ab') as f:
+    f.write(b'changed')
+try:
+    engine.convert(job,root/'stale.oas',inspection=inspection)
+except engine.JobdeckError as error:
+    assert 'changed after inspection' in str(error)
+else:
+    raise AssertionError('Stale source inspection was accepted')
 (root/'passed.txt').write_text('OK')
 """.replace("PROJECT", repr(str(ROOT))).replace("WORK", repr(str(root)))
                               .replace("DECK", repr(BASE)), encoding="utf-8")
@@ -288,9 +454,15 @@ expected={
 for extension in ('oas','gds'):
     output=root/('full_'+extension+'.'+extension)
     report=convert(job,output)
+    assert report['validation']['level']=='structural' and report['validation']['passed']
+    assert report['validation']['native_writer_completed']
+    assert report['validation']['stream_envelope']['end_record_valid']
+    assert report['validation']['round_trip_passed'] is False
+    assert 'after_readback' not in report['validation']
+    assert all('sha256' not in pattern for pattern in report['patterns'])
     assert report['available_levels']==[1,2] and report['excluded_levels']==[]
     assert report['output_options'] == (
-        {'format':'OASIS','compression_level':1,'write_cblocks':True,'recompress':False}
+        {'format':'OASIS','compression_level':0,'write_cblocks':True,'recompress':False}
         if extension == 'oas' else {'format':'GDS2','defaults':True})
     assert report['validation']['placements_actual']==12
     assert [(p['chip'],p['pattern_index'],p['level']) for p in report['placements']] == (

@@ -6,6 +6,7 @@ are errors, not skipped. All source files are read-only.
 import hashlib
 import json
 import math
+import os
 from fractions import Fraction
 import re
 import time
@@ -229,6 +230,11 @@ def _active_deck(deck, levels):
                          for key in ('chips', 'titles', 'title_orients')})
 
 
+def _file_stamp(path):
+    stat = Path(path).stat()
+    return {'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
+
+
 def inspect_input(path):
     """Inspect only JB text and file metadata, without loading pattern geometry."""
     path = Path(path).expanduser().resolve()
@@ -249,7 +255,10 @@ def inspect_input(path):
     if len(candidates) != 1:
         return result
     path = candidates[0]
+    job_stamp = _file_stamp(path)
     deck = parse_jobdeck(path.read_text(encoding='utf-8-sig'))
+    if _file_stamp(path) != job_stamp:
+        raise JobdeckError('Jobdeck changed while reading: ' + str(path))
     resolved, missing = {}, set()
     for chip in deck['chips']:
         reference = chip['reference']
@@ -277,8 +286,11 @@ def inspect_input(path):
     for chip in active['chips']:
         source = resolved[chip['reference']]
         patterns.setdefault(str(source), {'reference': chip['reference'],
-                            'file': str(source), 'bytes': source.stat().st_size})
-    result.update(jobdeck=str(path), deck=deck, patterns=list(patterns.values()),
+                            'file': str(source), **_file_stamp(source)})
+    result.update(jobdeck=str(path), jobdeck_stat=job_stamp, deck=deck,
+                  patterns=list(patterns.values()),
+                  resolved_references={c['reference']: str(resolved[c['reference']])
+                                       for c in active['chips']},
                   declared_levels=levels, available_levels=available, excluded_levels=excluded,
                   level_titles={str(level): [t['text'] for t in deck['titles']
                                             if t['kind'] == 'MTITLE' and t['level'] in ('A', str(level))]
@@ -333,7 +345,8 @@ def centered_transform(pya, bounds, scale, mirror):
     return pya.DCplxTrans(scale, 180 if mirror else 0, mirror, offset.x, offset.y)
 
 
-def _read_pattern(pya, source_path, emit):
+def _read_pattern(pya, source_path, emit, full_validation=False):
+    stamp = _file_stamp(source_path)
     emit('Read {}'.format(source_path.name))
     options = pya.LoadLayoutOptions()
     options.mebes_produce_boundary = True
@@ -360,36 +373,109 @@ def _read_pattern(pya, source_path, emit):
         raise JobdeckError('No pattern geometry: ' + source_path.name)
     emit('Count source storage records: {}'.format(source_path.name))
     stored_shapes = sum(c.shapes(data_layer).size() for c in source.each_cell())
-    emit('Hash source file: {}'.format(source_path.name))
-    info = {'file': str(source_path), 'bytes': source_path.stat().st_size,
-            'sha256': sha256(source_path), 'reader_dbu_um': source.dbu,
+    info = {'file': str(source_path), **stamp, 'reader_dbu_um': source.dbu,
             'declared_extent_um': box_list(bounds),
             'actual_data_bbox_um': box_list(top.dbbox(data_layer)),
             'declared_extent_dbu': box_list(top.bbox(boundary_layer)),
             'stored_shapes': stored_shapes}
+    if full_validation:
+        emit('Hash source file: {}'.format(source_path.name))
+        info['sha256'] = sha256(source_path)
+    if _file_stamp(source_path) != stamp:
+        raise JobdeckError('Pattern changed while reading: ' + str(source_path))
     source.delete_layer(boundary_layer)
     return source, top, info
 
 
-def convert(job_path, output_path, progress=None):
+def validate_stream_envelope(path):
+    """Check native-writer completion, not geometry or a full stream readback.
+
+    KLayout's OASIS writer emits a 256-byte END record with a long-zero
+    padding string and validation scheme 0; GDS2 ends with ENDLIB. See
+    src/plugins/streamers/oasis/db_plugin/dbOASISWriter.cc in KLayout.
+    Only the first 16 and last 256 bytes are read, regardless of layout size.
+    """
+    path = Path(path)
+    size = path.stat().st_size
+    with path.open('rb') as stream:
+        header = stream.read(16)
+        stream.seek(max(0, size - 256))
+        trailer = stream.read(256)
+    if path.suffix.lower() == '.oas':
+        valid = (size > 272 and header.startswith(b'%SEMI-OASIS\r\n\x01')
+                 and len(trailer) == 256 and trailer[0] == 2
+                 and trailer[-16:-2] == b'\x80' * 14 and trailer[-2:] == b'\0\0')
+        format_name = 'OASIS'
+    elif path.suffix.lower() == '.gds':
+        valid = (size > 16 and size % 2 == 0 and header[:4] == b'\0\x06\0\x02'
+                 and trailer[-4:] == b'\0\x04\x04\0')
+        format_name = 'GDS2'
+    else:
+        raise JobdeckError('Unsupported output stream extension: ' + path.suffix)
+    if not valid:
+        raise JobdeckError('Incomplete or invalid native output stream: ' + str(path))
+    return {'format': format_name, 'bytes': size, 'header_valid': True,
+            'end_record_valid': True, 'geometry_readback': False}
+
+
+def _publish_exclusive(temporary, output_path):
+    if os.name == 'nt':
+        temporary.rename(output_path)  # Windows rename fails if the target exists.
+    else:
+        os.link(temporary, output_path)  # Atomic creation, never replace a target.
+        temporary.unlink()
+    return output_path
+
+
+def _destination_path(path):
+    """Canonicalize the directory without following an existing leaf link."""
+    path = Path(path).expanduser()
+    return path.parent.resolve() / path.name
+
+
+def convert(job_path, output_path, progress=None, *, validation='fast',
+            inspection=None, temporary_path=None, report_path=None, publish=None):
+    """Compose a layout; fast checks writer completion without full readback.
+
+    ``validation='full'`` additionally hashes each source and performs the
+    original geometry-count/bounding-box round trip. A caller may reuse its
+    metadata inspection and supply an exclusive publishing callback returning
+    the final path. Input streams are never modified.
+    """
     import pya
 
     started = time.time()
-    job_path, output_path = Path(job_path).resolve(), Path(output_path).resolve()
+    if validation not in ('fast', 'full'):
+        raise JobdeckError('Validation must be fast or full')
+    full_validation = validation == 'full'
+    job_path, output_path = Path(job_path).resolve(), _destination_path(output_path)
     if not job_path.is_file() or job_path.suffix.lower() != '.jb':
         raise JobdeckError('Input must be an existing .JB file')
     if output_path.suffix.lower() not in ('.gds', '.oas'):
         raise JobdeckError('Output extension must be .gds or .oas')
-    if output_path.exists():
+    if publish is None and os.path.lexists(output_path):
         raise JobdeckError('Output already exists; choose a new path: ' + str(output_path))
-    report_path = output_path.with_suffix('.report.json')
-    if report_path.exists():
+    report_path = (_destination_path(report_path) if report_path is not None
+                   else output_path.with_suffix('.report.json'))
+    if os.path.lexists(report_path):
         raise JobdeckError('Report already exists; choose a new path: ' + str(report_path))
-    inspection = inspect_input(job_path)
+    temporary = (_destination_path(temporary_path) if temporary_path is not None else
+                 output_path.with_name(output_path.stem + '.' + uuid4().hex + '.partial' + output_path.suffix))
+    if (temporary.parent != output_path.parent or temporary == output_path
+            or temporary.suffix.lower() != output_path.suffix.lower() or os.path.lexists(temporary)):
+        raise JobdeckError('Temporary output must be a new file beside the intended output')
+    inspection = inspect_input(job_path) if inspection is None else inspection
+    if (Path(inspection.get('jobdeck') or '').resolve() != job_path
+            or inspection.get('jobdeck_stat') != _file_stamp(job_path)):
+        raise JobdeckError('Jobdeck changed after inspection; inspect the input again')
+    for pattern in inspection['patterns']:
+        if _file_stamp(pattern['file']) != {key: pattern[key] for key in ('bytes', 'mtime_ns')}:
+            raise JobdeckError('Pattern changed after inspection: ' + pattern['file'])
     levels = inspection['available_levels']
     deck = _active_deck(inspection['deck'], levels)
-    sources = {c['reference']: resolve_pattern(job_path.parent, c['reference']) for c in deck['chips']}
+    sources = {reference: Path(path) for reference, path in inspection['resolved_references'].items()}
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
     if not hasattr(pya.LoadLayoutOptions(), 'mebes_produce_boundary'):
         raise JobdeckError('This KLayout build does not include the MEBES reader. Use Windows desktop KLayout.')
 
@@ -399,7 +485,9 @@ def convert(job_path, output_path, progress=None):
               'klayout_version': pya.Application.instance().version(), 'jobdeck': inspection['deck'],
               'declared_levels': inspection['declared_levels'], 'available_levels': levels,
               'excluded_levels': inspection['excluded_levels'], 'level_titles': inspection['level_titles'],
-              'patterns': [], 'placements': [], 'warnings': [], 'validation': {}}
+              'patterns': [], 'placements': [], 'warnings': [],
+              'validation': {'level': 'full' if full_validation else 'structural',
+                             'passed': False, 'round_trip_passed': False}}
     report['warnings'].extend([
         'All required pattern files for the available mask levels are reconstructed; original GDS cell names and process layers cannot be recovered from MEBES.',
         'MTITLE/TTITLE/NTITLE are recorded as inspection annotations on layer 902/0, not exact mask-writer glyph geometry. Device-generated date/time/serial text is unavailable.',
@@ -415,7 +503,7 @@ def convert(job_path, output_path, progress=None):
     unique_sources = list(dict.fromkeys(sources.values()))
     source_numbers = {str(path): i for i, path in enumerate(unique_sources, 1)}
     largest = max(unique_sources, key=lambda path: path.stat().st_size)
-    layout, largest_raw, largest_info = _read_pattern(pya, largest, emit)
+    layout, largest_raw, largest_info = _read_pattern(pya, largest, emit, full_validation)
     emit('Use largest pattern as layout: {}'.format(largest.name))
     largest_raw.name = 'RAW_{:02d}_{}'.format(source_numbers[str(largest)], largest.stem)[:32]
     # Reinterpret raw integer coordinates once; AD/SF is applied only by the
@@ -434,7 +522,7 @@ def convert(job_path, output_path, progress=None):
         source_path = sources[chip['reference']]
         source_key = str(source_path)
         if source_key not in raw_cache:
-            src, src_top, source_info = _read_pattern(pya, source_path, emit)
+            src, src_top, source_info = _read_pattern(pya, source_path, emit, full_validation)
             raw = layout.create_cell('RAW_{:02d}_{}'.format(
                 source_numbers[source_key], source_path.stem)[:32])
             # move_tree normally rescales integer coordinates to the destination
@@ -519,59 +607,88 @@ def convert(job_path, output_path, progress=None):
     report['validation']['input_files'] = len(raw_cache)
     report['validation']['placements_expected'] = expected
     report['validation']['placements_actual'] = actual
-    report['validation']['source_import_shape_counts_match'] = True
-    emit('Validate hierarchical shape counts before export')
-    before_counts = {}
-    before = {str(level): {'bbox_um': box_list(top.dbbox(data_li)),
-        'hierarchical_shapes': hierarchy_shape_count(top, data_li, before_counts)}
-        for level, top in main_tops.items()}
-    # The partial output is private to this run, including on concurrent runs.
-    temporary = output_path.with_name(output_path.stem + '.' + uuid4().hex + '.partial' + output_path.suffix)
+    report['validation']['source_import_stored_counts_match'] = True
+    before = {str(level): {'bbox_um': box_list(top.dbbox(data_li))}
+              for level, top in main_tops.items()}
+    if full_validation:
+        emit('Validate hierarchical shape counts before export')
+        before_counts = {}
+        for level, top in main_tops.items():
+            before[str(level)]['hierarchical_shapes'] = hierarchy_shape_count(top, data_li, before_counts)
+    report['validation']['before_export'] = before
+    report['validation']['output_cells'] = layout.cells()
+    report['validation']['output_dbu_um'] = layout.dbu
     emit('Write layout: {}'.format(output_path.name))
     if output_path.suffix.lower() == '.oas':
-        # JDV files are disposable viewing caches. Avoid the expensive level-2
-        # neighbor search while preserving native repetition and CBLOCK data.
+        # Skip the search for new repetitions. Keep existing arrays and
+        # compressed blocks to limit both writing time and output size.
         save_options = pya.SaveLayoutOptions()
         save_options.set_format_from_filename(str(temporary))
-        save_options.oasis_compression_level = 1
+        save_options.oasis_compression_level = 0
         save_options.oasis_write_cblocks = True
         save_options.oasis_recompress = False
-        report['output_options'] = {'format': 'OASIS', 'compression_level': 1,
+        report['output_options'] = {'format': 'OASIS', 'compression_level': 0,
                                    'write_cblocks': True, 'recompress': False}
         layout.write(str(temporary), save_options)
     else:
         report['output_options'] = {'format': 'GDS2', 'defaults': True}
         layout.write(str(temporary))
     layout._destroy()
-    emit('Verify layout round trip')
-    verify = pya.Layout(False)
-    verify.read(str(temporary))
-    emit('Validate hierarchical shape counts after readback')
-    verify_data = verify.find_layer(1, 0)
-    after = {}
-    after_counts = {}
-    for level in levels:
-        top = verify.cell('MASK_L{}'.format(level))
-        after[str(level)] = {'bbox_um': box_list(top.dbbox(verify_data)),
-                            'hierarchical_shapes': hierarchy_shape_count(top, verify_data, after_counts)}
-        if before[str(level)]['hierarchical_shapes'] != after[str(level)]['hierarchical_shapes']:
-            raise JobdeckError('GDS round-trip shape count mismatch')
-        if any(abs(a-b) > verify.dbu * 1.1 for a, b in zip(before[str(level)]['bbox_um'], after[str(level)]['bbox_um'])):
-            raise JobdeckError('GDS round-trip bounding box mismatch')
-    report['validation']['before_export'] = before
-    report['validation']['after_readback'] = after
-    report['validation']['round_trip_passed'] = True
-    report['validation']['output_cells'] = verify.cells()
-    report['validation']['output_dbu_um'] = verify.dbu
-    verify._destroy()
-    temporary.rename(output_path)
+    emit('Validate completed stream header and end record')
+    report['validation']['stream_envelope'] = validate_stream_envelope(temporary)
+    report['validation']['native_writer_completed'] = True
+    if full_validation:
+        emit('Verify layout round trip')
+        verify = pya.Layout(False)
+        verify.read(str(temporary))
+        emit('Validate hierarchical shape counts after readback')
+        verify_data = verify.find_layer(1, 0)
+        after = {}
+        after_counts = {}
+        for level in levels:
+            top = verify.cell('MASK_L{}'.format(level))
+            if top is None or verify_data is None:
+                raise JobdeckError('Layout round-trip mask or data layer is missing')
+            after[str(level)] = {'bbox_um': box_list(top.dbbox(verify_data)),
+                                'hierarchical_shapes': hierarchy_shape_count(top, verify_data, after_counts)}
+            if before[str(level)]['hierarchical_shapes'] != after[str(level)]['hierarchical_shapes']:
+                raise JobdeckError('Layout round-trip shape count mismatch')
+            if any(abs(a-b) > verify.dbu * 1.1 for a, b in zip(before[str(level)]['bbox_um'], after[str(level)]['bbox_um'])):
+                raise JobdeckError('Layout round-trip bounding box mismatch')
+        report['validation']['after_readback'] = after
+        report['validation']['round_trip_passed'] = True
+        report['validation']['output_cells'] = verify.cells()
+        report['validation']['output_dbu_um'] = verify.dbu
+        verify._destroy()
+    # Catch inputs modified during conversion without rereading their contents.
+    if _file_stamp(job_path) != inspection['jobdeck_stat']:
+        raise JobdeckError('Jobdeck changed during conversion: ' + str(job_path))
+    for pattern in inspection['patterns']:
+        if _file_stamp(pattern['file']) != {key: pattern[key] for key in ('bytes', 'mtime_ns')}:
+            raise JobdeckError('Pattern changed during conversion: ' + pattern['file'])
+    report['validation']['source_metadata_unchanged'] = True
+    report['validation']['source_sha256_computed'] = full_validation
+    report['validation']['passed'] = True
+    if not full_validation:
+        report['validation']['note'] = ('Native source reads, stored-record import checks, placement counts, '
+            'bounds and native output completion passed. Full geometry readback and expanded-shape '
+            'counts were not performed; the viewer loads the output when it is opened.')
+    emit('Publish completed layout')
+    published = (publish or _publish_exclusive)(temporary, output_path)
+    published = _destination_path(published)
+    if (published.parent != output_path.parent or published.suffix.lower() != output_path.suffix.lower()
+            or published.is_symlink() or not published.is_file()):
+        raise JobdeckError('Publisher returned an invalid output path')
+    output_path = published
+    report['output'] = str(output_path)
     report['status'] = 'success'
     report['elapsed_seconds'] = round(time.time() - started, 2)
     report['output_bytes'] = output_path.stat().st_size
     report['layers'] = {'1/0': 'Pattern data', '900/0': 'Plate outline, inspection guide only',
         '901/0': 'Declared pattern boundaries, inspection guide only',
         '902/0': 'Approximate title annotations, not writer glyphs'}
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    with report_path.open('x', encoding='utf-8') as stream:
+        json.dump(report, stream, ensure_ascii=False, indent=2)
     emit('SUCCESS: {} files, {} placements'.format(len(raw_cache), actual))
     emit(str(output_path))
     return report

@@ -1,9 +1,20 @@
 """KLayout -b worker. Read, assemble and verify a JDV away from the UI process."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 import traceback
+
+
+def staging_path(directory, jobdeck):
+    return jobdeck.parent / (".layoutcheck-" + directory.name + ".partial.oas")
+
+
+def _publish_export(temporary, output):
+    """Replace the previous result only after the new stream is complete."""
+    return temporary.replace(output)
 
 
 def run(directory):
@@ -50,12 +61,34 @@ def run(directory):
         sys.modules[spec.name] = engine
         spec.loader.exec_module(engine)
         inspection = engine.inspect_input(selected)
-        output = directory / (selected.stem + "_check.oas")
-        update(jobdeck=str(selected), inspection=inspection, output=str(output),
+        output_name = selected.stem + "_check.oas"
+        # The progress file is rewritten frequently. Keep the expanded ROWS
+        # and internal reference map in the converter and its final report.
+        summary = {key: inspection[key] for key in
+                   ("jobdeck", "patterns", "placements", "total_bytes", "available_levels",
+                    "excluded_levels", "level_titles", "warnings")}
+        update(jobdeck=str(selected), inspection=summary,
                message="正在读取图形文件并拼接完整 mask…")
-        engine.convert(selected, output, progress=progress)
-        update(state="done", message="拼接完成，回读验证通过。",
-               report=str(output.with_suffix(".report.json")))
+        output = directory / output_name
+        report = output.with_suffix(".report.json")
+        export = {}
+        if request.get("export_to_jobdeck"):
+            output = selected.parent / output_name
+            # Detect a read-only delivery folder before loading large patterns.
+            try:
+                with tempfile.TemporaryFile(dir=selected.parent):
+                    pass
+            except OSError as exc:
+                raise OSError(f"无法写入 JB 所在文件夹，请检查目录权限和可用空间：{selected.parent}") from exc
+            temporary = staging_path(directory, selected)
+            if os.path.lexists(temporary):
+                raise FileExistsError(f"本次拼接的临时文件已存在：{temporary}")
+            update(staging_export=True)
+            export = {"temporary_path": temporary, "publish": _publish_export}
+        result = engine.convert(selected, output, progress=progress, inspection=inspection,
+                                report_path=report, **export)
+        update(state="done", message="拼接并保存完成。",
+               output=result["output"], report=str(report))
     except Exception as exc:
         traceback.print_exc()
         update(state="error", message=str(exc))

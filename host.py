@@ -24,6 +24,7 @@ _running = False
 _heartbeat_at = 0
 _jdv_pins = set()
 _jdv_loading = set()
+_jdv_versions = {}
 
 
 def _open_editor():
@@ -104,34 +105,59 @@ def _select_jdv(path):
         raise FileNotFoundError(f"找不到拼接版图 {path}")
     from .jdv import cache
     directory = path.parent
-    if not cache.pin(directory, owner="view"):
-        raise RuntimeError("暂时无法保护 JDV 缓存，请稍后重新打开。")
-    _jdv_pins.add(directory)
-    _jdv_loading.add(directory)
+    cached = cache.is_job_directory(directory)
+    if cached:
+        if not cache.pin(directory, owner="view"):
+            raise RuntimeError("暂时无法保护 JDV 缓存，请稍后重新打开。")
+        _jdv_pins.add(directory)
+        _jdv_loading.add(directory)
     name = "JDV · " + str(path)
+    info = path.stat()
+    version = (info.st_ino, info.st_mtime_ns, info.st_size)
     main = pya.MainWindow.instance()
     try:
+        previous = None
         for index in range(main.views()):
             view = main.view(index)
             for cellview_index in range(view.cellviews()):
                 cv = view.cellview(cellview_index)
                 if (cv.is_valid() and not cv.layout().is_editable()
                         and cv.layout_handle().name == name):
-                    main.current_view_index = index
-                    view.active_cellview_index = cellview_index
-                    return view, cv
+                    if _jdv_versions.get(path) == version:
+                        main.current_view_index = index
+                        view.active_cellview_index = cellview_index
+                        return view, cv
+                    previous = (index, cellview_index)
+                    break
+            if previous:
+                break
         layout = pya.Layout(False)
         layout.read(str(path))
-        index = main.create_view()
-        main.current_view_index = index
-        view = main.view(index)
-        view.enable_edits(False)
-        cv = view.cellview(view.show_layout(layout, False))
+        if previous is None:
+            index = main.create_view()
+            main.current_view_index = index
+            view = main.view(index)
+            view.enable_edits(False)
+            cellview_index = view.show_layout(layout, False)
+        else:
+            index, old_index = previous
+            main.current_view_index = index
+            view = main.view(index)
+            # Reload the overwritten result in its existing view and preserve
+            # any other layouts the user has added to that view.
+            cellview_index = view.show_layout(layout, True)
+            view.erase_cellview(old_index)
+            if old_index < cellview_index:
+                cellview_index -= 1
+        view.active_cellview_index = cellview_index
+        cv = view.cellview(cellview_index)
         cv.layout_handle().name = name
+        _jdv_versions[path] = version
         return view, cv
     finally:
-        _jdv_loading.discard(directory)
-        _refresh_jdv_pins()
+        if cached:
+            _jdv_loading.discard(directory)
+            _refresh_jdv_pins()
 
 
 def _refresh_jdv_pins():
@@ -151,11 +177,11 @@ def _refresh_jdv_pins():
             name = cv.layout_handle().name
             if name.startswith("JDV · "):
                 try:
-                    directories.add(Path(name[len("JDV · "):]).resolve().parent)
+                    directory = Path(name[len("JDV · "):]).resolve().parent
+                    if directory in _jdv_pins:
+                        directories.add(directory)
                 except (OSError, ValueError):
                     continue
-    for directory in directories - _jdv_pins:
-        cache.pin(directory, owner="view")
     released = _jdv_pins - directories
     for directory in released:
         cache.unpin(directory, owner="view")
@@ -363,6 +389,7 @@ def _end_session():
     try:
         (_session / "heartbeat").unlink(missing_ok=True)
         (_session / "salt.txt").unlink(missing_ok=True)
+        (_session / "jdv-export-view").unlink(missing_ok=True)
         _session.rmdir()
     except OSError:
         pass
@@ -377,6 +404,7 @@ def register(editor=None):
     _session = Path(tempfile.gettempdir()) / "layoutcheck" / "sessions" / uuid.uuid4().hex
     _session.mkdir(parents=True)
     (_session / "salt.txt").write_text(str(_salt()), encoding="utf-8")
+    (_session / "jdv-export-view").touch()
     (_session / "heartbeat").write_text(str(os.getpid()), encoding="ascii")
     atexit.register(_end_session)
     try:

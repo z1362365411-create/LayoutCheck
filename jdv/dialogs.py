@@ -148,7 +148,7 @@ class JDVPage(QWidget):
         self.folder_button.clicked.connect(lambda: self._browse(True))
         source_row.addWidget(self.folder_button)
         source_box.addLayout(source_row)
-        hint = QLabel("按 JB 的放置、阵列和变换拼接，完成后自动在 KLayout 打开。缓存会自动清理；需留档请从输出文件夹复制。")
+        hint = QLabel("按 JB 的放置、阵列和变换拼接，结果默认保存到 JB 所在文件夹，完成后自动在 KLayout 打开。同名结果自动覆盖。")
         hint.setObjectName("jdvHint")
         hint.setWordWrap(True)
         source_box.addWidget(hint)
@@ -233,7 +233,8 @@ class JDVPage(QWidget):
         self.cancel_button.clicked.connect(self.cancel)
         self.cancel_button.hide()
         actions.addWidget(self.cancel_button)
-        self.output_folder_button = QPushButton("输出文件夹")
+        self.output_folder_button = QPushButton("任务文件夹")
+        self.output_folder_button.setToolTip("查看本次任务的日志和诊断文件")
         self.output_folder_button.clicked.connect(self._open_directory)
         self.output_folder_button.setEnabled(False)
         actions.addWidget(self.output_folder_button)
@@ -314,6 +315,8 @@ class JDVPage(QWidget):
         self._view_timer.stop()
         self._view_job = None
         self._directory = None
+        self.output_folder_button.setText("任务文件夹")
+        self.output_folder_button.setToolTip("查看本次任务的日志和诊断文件")
         self.output_folder_button.setEnabled(False)
         self.file_list.clear()
         self.result_label.hide()
@@ -425,6 +428,9 @@ class JDVPage(QWidget):
             self._set_message("拼接进程已结束，但结果文件不存在。", error=True)
             return
         self._output = Path(output)
+        self.output_folder_button.setText("输出文件夹")
+        self.output_folder_button.setToolTip(str(self._output.parent))
+        self.output_folder_button.setEnabled(True)
         self._render_summary(completed=True)
         self.result_label.setText(f"完整 mask  ·  {self._output.name}")
         self.result_label.setToolTip(str(self._output))
@@ -472,9 +478,10 @@ class JDVPage(QWidget):
             self._set_message("完整 mask 已在 KLayout 打开。")
 
     def _open_directory(self):
-        if self._directory is not None:
-            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._directory))):
-                self._set_message("无法打开输出文件夹。" + str(self._directory), error=True)
+        directory = self._output.parent if self._output is not None else self._directory
+        if directory is not None:
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
+                self._set_message("无法打开文件夹。" + str(directory), error=True)
 
     def cancel(self):
         self._typing_timer.stop()

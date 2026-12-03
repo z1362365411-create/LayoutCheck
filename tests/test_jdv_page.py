@@ -269,11 +269,32 @@ class JDVPageTests(unittest.TestCase):
             self.assertTrue(self.page.busy)
             self.assertIn("正在读取", self.page.status.text())
 
-    def test_output_folder_uses_owned_cache_directory(self):
+    def test_running_and_failed_task_folder_contains_diagnostics(self):
         self.assertFalse(self.page.output_folder_button.isEnabled())
         self.page.set_source(self.source)
         self.assertTrue(self.page.output_folder_button.isEnabled())
         with patch.object(dialogs.QDesktopServices, "openUrl", return_value=True) as open_url:
+            for state in ("running", "error"):
+                with self.subTest(state=state):
+                    self.finish(state=state, message="Current task status")
+                    self.assertEqual(self.page.output_folder_button.text(), "任务文件夹")
+                    self.assertTrue(self.page.output_folder_button.isEnabled())
+                    self.page.output_folder_button.click()
+                    self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), self.job.directory)
+
+    def test_completed_output_folder_uses_published_mask_directory(self):
+        output = self.source / "published-mask.oas"
+        output.write_bytes(b"test output")
+        self.page.set_source(self.source)
+        self.finish(state="done", output=str(output))
+        self.assertEqual(self.page._directory, self.job.directory)
+        self.assertEqual(self.page.output_folder_button.text(), "输出文件夹")
+        self.assertEqual(Path(self.page.output_folder_button.toolTip()), self.source)
+        with patch.object(dialogs.QDesktopServices, "openUrl", return_value=True) as open_url:
+            self.page.output_folder_button.click()
+            self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), self.source)
+            self.page.retry_button.click()
+            self.assertEqual(self.page.output_folder_button.text(), "任务文件夹")
             self.page.output_folder_button.click()
             self.assertEqual(Path(open_url.call_args.args[0].toLocalFile()), self.job.directory)
 

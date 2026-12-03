@@ -28,9 +28,12 @@ def _check_host(root):
     pattern = source / "fixture.gds"
     layout.write(str(pattern))
     pattern.rename(source / "fixture.00")
-    (source / "mask.JB").write_text(
+    jobdeck = source / "mask.JB"
+    jobdeck.write_text(
         "SLICE TEST,17\nOPTION PA,M\nCHIP ONE,(1,fixture.00,AD=.001)\n"
         "ROWS 76200/76200\nEND\n", encoding="utf-8")
+    previous_output = source / "mask_check.oas"
+    previous_output.write_bytes(b"existing export")
     original = root / "original.gds"
     layout.write(str(original))
 
@@ -51,6 +54,9 @@ def _check_host(root):
         time.sleep(.02)
     assert not page.busy, page.status.text()
     assert page._output is not None, page.status.text()
+    assert page._output == previous_output, page._output
+    with previous_output.open("rb") as stream:
+        assert stream.read(13) == b"%SEMI-OASIS\r\n"
     assert page.file_list.topLevelItemCount() == 1
     assert page.open_button.isEnabled()
     assert main.views() == 2
@@ -84,16 +90,33 @@ def _check_host(root):
     assert not main.current_view().active_cellview().layout().is_editable()
     assert old_cv.layout().is_editable()
 
-    # Switching to another UI task releases its pin, while the native view
-    # must retain the backing OAS until the user closes that view.
+    # Replacing the same file must refresh the existing tab instead of
+    # returning its old in-memory layout.
+    jobdeck.write_text(jobdeck.read_text(encoding="utf-8").replace("76200/76200", "76205/76200"),
+                       encoding="utf-8")
+    page.retry_button.click()
+    assert page.busy
+    deadline = time.monotonic() + 30
+    while page.busy and time.monotonic() < deadline:
+        app.process_events()
+        time.sleep(.02)
+    assert not page.busy, page.status.text()
+    assert page._output == previous_output
+    assert main.views() == 2
+    current = main.current_view().active_cellview()
+    assert not current.layout().is_editable()
+    data = current.layout().find_layer(1, 0)
+    assert abs(current.cell.dbbox(data).bottom - (expected[1] + 5)) < 1e-8
+
+    # Permanent exports remain available even after the task cache is gone.
     cache = import_module(host.__name__ + ".jdv.cache")
-    directory = page._output.parent
+    directory = page._directory
     cache.unpin(directory, owner="ui")
     cache.cleanup()
+    assert not directory.exists(), list(directory.iterdir()) if directory.exists() else []
     assert page._output.is_file()
     main.close_current_view()
-    host._refresh_jdv_pins()
-    assert not directory.exists(), list(directory.iterdir()) if directory.exists() else []
+    assert page._output.is_file()
     assert main.views() == 1
     assert old_cv.layout().is_editable()
     assert old_cv.cell.name == "PATTERN"

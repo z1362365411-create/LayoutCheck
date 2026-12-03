@@ -73,6 +73,14 @@ def _directory(path, root):
     return resolved
 
 
+def is_job_directory(path):
+    """Identify cache paths that need a live-view pin."""
+    try:
+        return _directory(path, _root()) is not None
+    except OSError:
+        return False
+
+
 def _json(path):
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):

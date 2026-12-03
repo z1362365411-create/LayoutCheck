@@ -6,6 +6,7 @@ import subprocess
 import time
 from uuid import uuid4
 from . import cache
+from .worker import staging_path
 
 if "." in __package__:
     from .. import drc_workflow as workflow
@@ -14,13 +15,14 @@ else:
 
 
 class ConversionJob:
-    def __init__(self, directory, process, manage_cache=False):
+    def __init__(self, directory, process, manage_cache=False, export_to_jobdeck=False):
         self.directory = directory
         self.process = process
         self._cancel_at = None
         self._finished = None
         self._cleanup_errors = []
         self._manage_cache = manage_cache
+        self._export_to_jobdeck = export_to_jobdeck
         self._status = {"state": "running", "message": "正在检查 JDV 目录…",
                         "log": str(directory / "conversion.log")}
 
@@ -35,11 +37,52 @@ class ConversionJob:
             pass
 
     def _remove_partial_output(self):
-        for path in self.directory.glob("*.partial.*"):
+        paths = list(self.directory.glob("*.partial.*"))
+        if self._export_to_jobdeck and self._status.get("staging_export"):
+            try:
+                paths.append(staging_path(self.directory, self._selected_jobdeck()))
+            except (OSError, ValueError, KeyError) as exc:
+                self._cleanup_errors.append(f"无法确认待清理的临时文件：{exc}")
+        for path in paths:
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
                 self._cleanup_errors.append(f"未能清理 {path.name}：{exc}")
+
+    def _selected_jobdeck(self):
+        request = json.loads((self.directory / "request.json").read_text(encoding="utf-8"))
+        source = Path(request["source"]).resolve()
+        selected = Path(self._status["jobdeck"]).resolve()
+        chosen = request.get("jobdeck")
+        matches_source = (selected.parent == source if source.is_dir() else selected == source)
+        if (not matches_source or selected.suffix.lower() != ".jb" or
+                (chosen and Path(chosen).resolve() != selected)):
+            raise ValueError("拼接结果与本次选择的 JB 不匹配")
+        return selected
+
+    def _verify_result(self):
+        output = Path(self._status["output"]).resolve()
+        report = Path(self._status["report"]).resolve()
+        if report.parent != self.directory:
+            raise ValueError("拼接报告不属于本次任务")
+        if self._export_to_jobdeck:
+            selected = self._selected_jobdeck()
+            prefix = selected.stem + "_check"
+            if (output.parent != selected.parent or
+                    output.name != prefix + ".oas" or
+                    report.name != prefix + ".report.json"):
+                raise ValueError("输出文件不属于本次选择的 JB")
+        elif output.parent != self.directory:
+            raise ValueError("输出文件不属于本次拼接任务")
+        size = output.stat().st_size
+        data = json.loads(report.read_text(encoding="utf-8"))
+        validation = data["validation"]
+        if not output.is_file() or not size:
+            raise ValueError("输出文件不完整")
+        if self._export_to_jobdeck and (Path(data["output"]).resolve() != output or data["output_bytes"] != size):
+            raise ValueError("拼接报告与输出文件不匹配")
+        if data["status"] != "success" or not validation.get("passed", validation.get("round_trip_passed")):
+            raise ValueError("拼接结果未通过验证")
 
     def _failure(self, message):
         try:
@@ -79,14 +122,7 @@ class ConversionJob:
         else:
             try:
                 if self._status["state"] == "done":
-                    output = Path(self._status["output"])
-                    report = Path(self._status["report"])
-                    if (output.resolve().parent != self.directory or
-                            report.resolve().parent != self.directory or not output.stat().st_size):
-                        raise ValueError("输出文件不完整或不属于本次拼接任务")
-                    data = json.loads(report.read_text(encoding="utf-8"))
-                    if data["status"] != "success" or not data["validation"]["round_trip_passed"]:
-                        raise ValueError("拼接结果未通过回读验证")
+                    self._verify_result()
                 self._finished = self._status.copy()
             except (OSError, ValueError, KeyError) as exc:
                 self._finished = self._failure(f"无法确认拼接结果：{exc}")
@@ -110,7 +146,8 @@ def start(source, jobdeck=None):
     cache_root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache") / "LayoutCheck" / "JDV"
     directory = (cache_root / uuid4().hex).resolve()
     directory.mkdir(parents=True)
-    request = {"cache_schema": 1, "source": str(Path(source).expanduser().absolute()),
+    request = {"cache_schema": 1, "export_to_jobdeck": True,
+               "source": str(Path(source).expanduser().absolute()),
                "jobdeck": str(Path(jobdeck).expanduser().absolute()) if jobdeck else None}
     (directory / "request.json").write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
     worker = Path(__file__).with_name("worker.py")
@@ -150,4 +187,4 @@ def start(source, jobdeck=None):
         cache.unpin(directory)
         cache.cleanup()
         raise
-    return ConversionJob(directory, process, manage_cache=True)
+    return ConversionJob(directory, process, manage_cache=True, export_to_jobdeck=True)

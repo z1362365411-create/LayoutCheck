@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from jdv.runner import ConversionJob
+from jdv.worker import staging_path
 
 
 class JdvRunner(unittest.TestCase):
@@ -19,7 +20,7 @@ class JdvRunner(unittest.TestCase):
         self.root = Path(self.temporary.name).resolve()
         (self.root / "conversion.log").write_text("worker diagnostic", encoding="utf-8")
 
-    def job(self, code):
+    def job(self, code, export_to_jobdeck=False):
         worker = self.root / "test_worker.py"
         worker.write_text(code, encoding="utf-8")
         process = subprocess.Popen([sys.executable, str(worker)], cwd=self.root,
@@ -29,7 +30,7 @@ class JdvRunner(unittest.TestCase):
                 process.kill()
             process.wait(timeout=5)
         self.addCleanup(reap)
-        return ConversionJob(self.root, process)
+        return ConversionJob(self.root, process, export_to_jobdeck=export_to_jobdeck)
 
     def status(self, **values):
         (self.root / "status.json").write_text(json.dumps(values), encoding="utf-8")
@@ -60,6 +61,27 @@ class JdvRunner(unittest.TestCase):
         job.process.wait(timeout=5)
         self.assertEqual(job.poll()["state"], "error")
         self.assertIn("worker diagnostic", job.poll()["details"])
+
+    def test_cancel_cleans_only_this_jobs_external_stage(self):
+        job = self.job("import time; time.sleep(30)", export_to_jobdeck=True)
+        source = self.root / "input"
+        source.mkdir()
+        deck = source / "mask.JB"
+        deck.touch()
+        (self.root / "request.json").write_text(json.dumps({"source": str(source)}), encoding="utf-8")
+        self.status(state="running", jobdeck=str(deck), staging_export=True)
+        partial = staging_path(self.root, deck)
+        partial.touch()
+        other = source / ".layoutcheck-other.partial.oas"
+        other.touch()
+        published = source / "mask_check.oas"
+        published.touch()
+        job.cancel()
+        job.process.wait(timeout=5)
+        self.assertEqual(job.poll()["state"], "cancelled")
+        self.assertFalse(partial.exists())
+        self.assertTrue(other.is_file())
+        self.assertTrue(published.is_file())
 
     def test_exit_zero_without_publication_is_a_failure(self):
         job = self.job("pass")
