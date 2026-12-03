@@ -427,9 +427,10 @@ class RuleEditPanel(QWidget):
 # ═══════════════════════════════════════════════════════════
 
 class MainWindow(QMainWindow):
-    def __init__(self, context=None, bridge=None, current_layout=None, open_layout=None):
+    def __init__(self, context=None, bridge=None, current_layout=None, open_layout=None,
+                 open_jdv=None):
         super().__init__()
-        self.setWindowTitle("LayoutCheck · 版图检查与密度分析")
+        self.setWindowTitle("LayoutCheck · 设计检查")
         self.setWindowIcon(QIcon(str(Path(__file__).with_name("icon.svg"))))
         # Logical pixels honor Windows display scaling. Leave room for the
         # title bar and taskbar even on compact laptop screens.
@@ -441,10 +442,12 @@ class MainWindow(QMainWindow):
         self.resize(width, height)
         self.current_layout = current_layout
         self.open_layout = open_layout
+        self.open_jdv = open_jdv
         self._example_path = ""
         self._example_notes = {}
         self._opening_example = None
         self.analysis_pages = {}
+        self.jdv_page = None
         self._disk_source = None
 
         self.rules: list[RuleModel] = []
@@ -484,21 +487,25 @@ class MainWindow(QMainWindow):
         workspace.setSpacing(0)
         header = QFrame()
         header.setObjectName("navigation")
-        nav = QHBoxLayout(header)
-        nav.setContentsMargins(16, 9, 16, 9)
+        nav = QGridLayout(header)
+        nav.setContentsMargins(12, 9, 12, 9)
         nav.setSpacing(6)
+        self._navigation_layout = nav
+        brand_box = QWidget()
+        brand_row = QHBoxLayout(brand_box)
+        brand_row.setContentsMargins(0, 0, 8, 0)
+        brand_row.setSpacing(8)
         logo = QLabel()
         logo.setPixmap(self.windowIcon().pixmap(32, 32))
-        nav.addWidget(logo)
+        brand_row.addWidget(logo)
         brand = QLabel("LayoutCheck")
         brand.setObjectName("brand")
-        nav.addWidget(brand)
-        nav.addSpacing(12)
-        separator = QFrame()
-        separator.setObjectName("navRule")
-        separator.setFixedSize(1, 22)
-        nav.addWidget(separator)
-        nav.addSpacing(8)
+        brand_row.addWidget(brand)
+        nav.addWidget(brand_box, 0, 0)
+        self._tool_strip = QWidget()
+        tools_row = QHBoxLayout(self._tool_strip)
+        tools_row.setContentsMargins(0, 0, 0, 0)
+        tools_row.setSpacing(3)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("pages")
         self.tabs.setDocumentMode(True)
@@ -506,7 +513,8 @@ class MainWindow(QMainWindow):
         drc = QWidget()
         drc.setObjectName("drcPage")
         self.tool_nav = QButtonGroup(self)
-        for i, (text, item) in enumerate((("DRC 规则检查", drc), ("密度热图", QWidget()), ("面积占比", QWidget()))):
+        for i, (text, item) in enumerate((("DRC 规则检查", drc), ("密度热图", QWidget()),
+                                         ("面积占比", QWidget()), ("JDV Check", QWidget()))):
             self.tabs.addTab(item, text)
             button = QPushButton(text)
             button.setObjectName("toolNav")
@@ -515,13 +523,17 @@ class MainWindow(QMainWindow):
             self.tool_nav.addButton(button, i)
             button.clicked.connect(lambda _, index=i: self.tabs.setCurrentIndex(index))
             QShortcut(QKeySequence(f"Ctrl+{i+1}"), self, activated=lambda index=i: self.tabs.setCurrentIndex(index))
-            nav.addWidget(button)
+            tools_row.addWidget(button)
         self.tool_nav.button(0).setChecked(True)
-        nav.addStretch()
+        tools_row.addStretch()
+        nav.addWidget(self._tool_strip, 0, 1)
+        nav.setColumnStretch(1, 1)
         self.example_button = QPushButton("打开示例版图")
         self.example_button.setToolTip("打开当前工具的教学 GDS，并载入对应规则或分析场景")
         self.example_button.clicked.connect(self._open_example)
-        nav.addWidget(self.example_button)
+        nav.addWidget(self.example_button, 0, 2)
+        self._compact_navigation = False
+        self._resize_navigation()
         workspace.addWidget(header)
         workspace.addWidget(self.tabs, 1)
         self.tabs.currentChanged.connect(self._tool_changed)
@@ -638,6 +650,21 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 1)
         splitter.setSizes([268, 920])
 
+    def _resize_navigation(self):
+        compact = self.width() < 1060
+        if compact != self._compact_navigation:
+            self._navigation_layout.removeWidget(self._tool_strip)
+            if compact:
+                self._navigation_layout.addWidget(self._tool_strip, 1, 0, 1, 3)
+            else:
+                self._navigation_layout.addWidget(self._tool_strip, 0, 1)
+            self._compact_navigation = compact
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_navigation_layout"):
+            self._resize_navigation()
+
     def _analysis_source(self):
         if self.current_layout:
             return self.current_layout()
@@ -658,6 +685,20 @@ class MainWindow(QMainWindow):
         return self._disk_source[1]
 
     def _tool_changed(self, index):
+        self.example_button.setVisible(index != 3)
+        if index == 3:
+            if self.jdv_page is None:
+                if __package__:
+                    from .jdv.dialogs import JDVPage
+                else:
+                    from jdv.dialogs import JDVPage
+                container = self.tabs.widget(index)
+                self.jdv_page = JDVPage(parent=container, bridge=self.bridge,
+                                        open_layout=self.open_jdv)
+                layout = QVBoxLayout(container)
+                layout.setContentsMargins(0, 0, 0, 0)
+                layout.addWidget(self.jdv_page)
+            return
         if index == 0:
             return
         if index in self.analysis_pages:
@@ -690,6 +731,8 @@ class MainWindow(QMainWindow):
 
     def _open_example(self):
         index = self.tabs.currentIndex()
+        if index == 3:
+            return
         tool = ("drc", "density", "area")[index]
         if index and getattr(self.analysis_pages[index], "_computing", False):
             self.statusBar().showMessage("请先完成或取消当前计算，再打开示例。", 5000)
@@ -941,6 +984,10 @@ class MainWindow(QMainWindow):
         return choice == QMessageBox.StandardButton.Yes
 
     def closeEvent(self, event):
+        if self.jdv_page is not None and self.jdv_page.busy:
+            self.statusBar().showMessage("JDV 正在拼接，请等待完成或取消后关闭。")
+            event.ignore()
+            return
         if any(getattr(p, "_computing", False) for p in self.analysis_pages.values()):
             self.statusBar().showMessage("分析正在运行，请等待完成或取消后关闭。")
             event.ignore()
@@ -1115,7 +1162,7 @@ class MainWindow(QMainWindow):
             self, "关于",
             "<h2>LayoutCheck</h2>"
             "<p>编辑并运行 Ruby DRC 规则，在 KLayout 原生标记浏览器中查看结果。"
-            "选择版图后也可以打开密度热图或面积占比分析。</p>"
+            "也支持密度热图、面积占比，以及从 Jobdeck 拼接 mask 的 JDV Check。</p>"
             "<p><b>支持的检查类型（共24种）：</b><br>"
             "CD、Gap、Overlap、Enclosure、Area、Density、<br>"
             "Separation、Notch、Angle Inner、Angle Outer、<br>"

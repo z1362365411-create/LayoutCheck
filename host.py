@@ -42,7 +42,7 @@ def _open_editor():
             from .editor import MainWindow, APP_STYLESHEET
             from .density.app import get_active_layout
             _window = MainWindow(context, str(_session), current_layout=get_active_layout,
-                                 open_layout=_open_example_view)
+                                 open_layout=_open_example_view, open_jdv=_open_jdv_view)
             _window.setStyleSheet(APP_STYLESHEET)
         elif _window.gds_input.text() != context:
             _window.gds_input.setText(context)
@@ -95,6 +95,38 @@ def _select_gds(gds):
     return mw.current_view(), cv
 
 
+def _select_jdv(path):
+    """Keep OASIS shape arrays compressed even in an editable KLayout session."""
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"找不到拼接版图 {path}")
+    name = "JDV · " + str(path)
+    main = pya.MainWindow.instance()
+    for index in range(main.views()):
+        view = main.view(index)
+        for cellview_index in range(view.cellviews()):
+            cv = view.cellview(cellview_index)
+            if (cv.is_valid() and not cv.layout().is_editable()
+                    and cv.layout_handle().name == name):
+                main.current_view_index = index
+                view.active_cellview_index = cellview_index
+                return view, cv
+    layout = pya.Layout(False)
+    layout.read(str(path))
+    index = main.create_view()
+    main.current_view_index = index
+    view = main.view(index)
+    view.enable_edits(False)
+    cv = view.cellview(view.show_layout(layout, False))
+    cv.layout_handle().name = name
+    return view, cv
+
+
+def _open_jdv_view(path):
+    view, cv = _select_jdv(path)
+    _fit_example(view, cv)
+
+
 def _job_report(view, previous_names, path, title):
     # KLayout assigns unique names in each view. Inspect only databases added
     # by this run, including a partial database the Ruby engine may finalize.
@@ -117,9 +149,9 @@ def _open_example_view(path):
 
 
 def _fit_example(view, cv):
-    top = cv.layout().top_cell()
-    if top is not None:
-        cv.cell = top
+    tops = cv.layout().top_cells()
+    if tops:
+        cv.cell = tops[0]
     view.max_hier()
     view.zoom_fit()
 
@@ -223,11 +255,12 @@ def run_job(directory):
     try:
         _status(directory, "running")
         job = json.loads((directory / "job.json").read_text(encoding="utf-8"))
-        view, cv = _select_gds(Path(job["gds"]).resolve())
         tool = job.get("tool", "drc")
+        select = _select_jdv if tool == "view" and job.get("readonly") else _select_gds
+        view, cv = select(Path(job["gds"]).resolve())
         if tool == "view":
             _fit_example(view, cv)
-            _status(directory, "done", "KLayout 已打开示例版图")
+            _status(directory, "done", "KLayout 已打开版图")
             return
         if tool in ("density", "area"):
             _analysis(tool)

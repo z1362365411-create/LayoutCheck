@@ -2,6 +2,6 @@
 <salt-grain>
  <name>LayoutCheck</name>
  <title>LayoutCheck</title>
- <version>2.2.0</version>
- <doc>Ruby design-rule checks, layer density maps and area ratio analysis.</doc>
+ <version>2.3.0</version>
+ <doc>Ruby design-rule checks, density maps, area analysis and JDV mask assembly.</doc>
 </salt-grain>

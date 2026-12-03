@@ -201,7 +201,7 @@ def _fresh(session):
         return False
 
 
-def _launch(executable, args):
+def _launch(executable, args, **popen_options):
     env = os.environ.copy()
     for var in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH",
                 "PYTHONHOME", "PYTHONPATH"):
@@ -214,10 +214,10 @@ def _launch(executable, args):
                                       if part and not Path(part).is_relative_to(bundle))
         ctypes.windll.kernel32.SetDllDirectoryW(None)
         try:
-            return subprocess.Popen([str(executable), *args], env=env)
+            return subprocess.Popen([str(executable), *args], env=env, **popen_options)
         finally:
             ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
-    return subprocess.Popen([str(executable), *args], env=env)
+    return subprocess.Popen([str(executable), *args], env=env, **popen_options)
 
 
 def _watch(job, process, session):
@@ -251,11 +251,11 @@ def open_analysis(tool, gds, bridge=None):
     return _submit(tool, gds, bridge)
 
 
-def show_layout(gds, bridge=None):
-    return _submit("view", gds, bridge)
+def show_layout(gds, bridge=None, *, readonly=False):
+    return _submit("view", gds, bridge, readonly=readonly)
 
 
-def _submit(tool, gds, bridge, body=None, save_results=True):
+def _submit(tool, gds, bridge, body=None, save_results=True, *, readonly=False):
     gds = Path(gds).resolve()
     if not gds.is_file():
         raise FileNotFoundError(f"GDS 文件不存在：{gds}")
@@ -272,6 +272,8 @@ def _submit(tool, gds, bridge, body=None, save_results=True):
     job.mkdir(parents=True)
     try:
         payload = {"tool": tool, "gds": str(gds)}
+        if readonly:
+            payload["readonly"] = True
         if body is not None:
             title = "DRC · " + gds.name
             payload["save_results"] = save_results

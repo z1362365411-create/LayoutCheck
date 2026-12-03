@@ -13,7 +13,8 @@ analysis = Analysis(
     datas=[(str(root / filename), '.') for filename in ('host.py', 'bootstrap.py', 'icon.svg')] +
           [(str(path), 'examples') for path in (root / 'examples').iterdir()
            if path.suffix in ('.json', '.gds')] +
-          [(str(path), 'density') for path in (root / 'density').glob('*.py')],
+          [(str(path), 'density') for path in (root / 'density').glob('*.py')] +
+          [(str(path), 'jdv') for path in (root / 'jdv').glob('*.py')],
 )
 # Qt calls Windows' ICU API. A Poppler ICU from the build machine's PATH
 # has version-suffixed symbols and cannot substitute for Windows' icuuc.dll.

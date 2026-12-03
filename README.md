@@ -1,12 +1,12 @@
 # LayoutCheck
 
-LayoutCheck 把 Ruby DRC、版图密度和图层面积占比放在一个工作台。Windows 用户可直接运行仓库里的 `LayoutCheck.exe`；运行 DRC 需要安装 KLayout。
+LayoutCheck 把 Ruby DRC、版图密度、图层面积占比和 JDV mask 拼接放在一个工作台。Windows 用户可直接运行仓库里的 `LayoutCheck.exe`；运行 DRC 和 JDV 需要安装 KLayout。
 
 ## 打开工作台
 
-复制整个 `LayoutCheck` 文件夹到 `%USERPROFILE%\KLayout\salt\`，重新启动 KLayout。点击顶部工具栏上的 **LayoutCheck**，可在同一窗口切换 **DRC 规则检查**、**密度热图** 和 **面积占比**。也可双击 `LayoutCheck.exe` 独立启动。
+复制整个 `LayoutCheck` 文件夹到 `%USERPROFILE%\KLayout\salt\`，重新启动 KLayout。点击顶部工具栏上的 **LayoutCheck**，可在同一窗口切换 **DRC 规则检查**、**密度热图**、**面积占比** 和 **JDV Check**。也可双击 `LayoutCheck.exe` 独立启动。
 
-顶部三个入口分别支持 `Ctrl+1`、`Ctrl+2`、`Ctrl+3`。切换工具会保留各自的设置和结果。独立版会跟随 Windows 的显示缩放，首次打开的窗口会按屏幕可用空间调整大小。
+顶部四个入口分别支持 `Ctrl+1` 至 `Ctrl+4`。切换工具会保留各自的设置和结果。独立版会跟随 Windows 的显示缩放，首次打开的窗口会按屏幕可用空间调整大小；较窄窗口下工具入口单独显示一行。
 
 ### 打开示例版图
 
@@ -45,6 +45,27 @@ Ruby DRC 完成后，KLayout 会打开原生 **Marker Database Browser**。运�
 ![目标图层和基准图层面积覆盖率](docs/area.png)
 
 几何坐标与偏置以版图的 DBU 为基准。用 1 nm DBU 的测试 GDS 验证了 1 nm 宽矩形、半平方纳米三角形、斜线跨图块及非整格窗口。可在有 `klayout.db` 与 NumPy 的 Python 环境运行 `python -m unittest discover -s tests -v` 复测。
+
+### JDV Check
+
+选择顶部 **JDV Check**（`Ctrl+4`），粘贴 `.JB` 文件或所在文件夹的路径，按 Enter；也可以把文件或文件夹拖入页面。程序自动寻找 Jobdeck 及其引用的 MEBES 图形文件并开始拼接。如果目录里有多个 `.JB`，先选择需要检查的那一个。
+
+拼接在独立的 KLayout 后台进程中执行，页面显示进度并支持取消。完成后自动在 KLayout 新标签页打开完整 mask；独立 EXE 会复用已有的 LayoutCheck 会话，或启动 KLayout。转换和 JDV 结果视图采用只读模式保留重复图形的紧凑存储；直接复用最大的图形库，其他图形逐单元导入，降低内存峰值。其他版图的编辑状态不受影响。文件名中的 `5X` 不会触发额外缩放。
+
+原始 JDV 文件只读。检查结果 `.oas`、转换报告和日志保存在 `%LOCALAPPDATA%\LayoutCheck\JDV\` 中的独立任务目录；页面可以重新打开结果或定位输出文件夹。转换会校验源文件导入的图形数，并重新读取输出文件核对图形数和边界。
+
+| 图层 | 内容 |
+| --- | --- |
+| `1/0` | 从 MEBES 读取的实际曝光图形 |
+| `900/0` | mask 外框辅助线 |
+| `901/0` | 各图形文件声明的边界辅助线 |
+| `902/0` | Jobdeck 标题注释 |
+
+支持 `SLICE 17`（152.4 mm 正方形）、`ROWS` 的 Y/X 中心坐标和阵列、`AD`/`SF`、全部/指定 mask level、局部 `M` 和全局 `OPTION M` 镜像。拼接按文件声明的边界中心定位，保持原始整数几何和子网格实例；输出网格根据位置与地址单位自动选择。无法精确表达的网格或未知指令会明确报错。多个 mask level 对应独立的 `MASK_L…` 顶层单元，可在 KLayout 的单元列表中切换。
+
+需要含 MEBES reader 的 KLayout。本机 Windows KLayout 0.30.9 已提供该组件；其他发行版若缺失会显示具体提示。这是输入曝光图形的检查视图：曝光机自行生成的时间、编号和专用字体只以注释表示，无法恢复原始 GDS 的器件名称、工艺层或推断最终光罩明暗极性。
+
+格式依据：[KLayout 的 JB/MEBES 说明](https://www.klayout.de/forum/discussion/1870/jb-file)、[CHIP/AD/ROWS 示例](https://www.artwork.com/gdsii/job_array/page6.htm)、[ROWS 中心与坐标顺序](https://patents.google.com/patent/AU2002332649A1/en)、[全局与局部镜像](https://patents.google.com/patent/JP2008145850A/en)。
 
 ## 重新构建 Windows EXE
 
