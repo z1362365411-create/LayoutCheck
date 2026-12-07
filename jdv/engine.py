@@ -129,13 +129,22 @@ def parse_jobdeck(text):
                                        'text': match[2], 'line': line_no})
             elif head == 'ORIENT':
                 match = re.fullmatch(
-                    r'(A|[1-9]\d*),\s*(MTITLE|TTITLE|NTITLE),\s*TITLEROT=(0|90|180|270),\s*LOC=([^,]+),([^,]+)',
+                    r'(A|[1-9]\d*),\s*(MTITLE|TTITLE|NTITLE),\s*(.+)',
                     body, re.I)
                 if not match:
                     raise JobdeckError('Only title ORIENT is supported: ' + line)
-                level, kind, angle, x, y = match.groups()
+                level, kind, parameters = match.groups()
+                rotation = r'TITLEROT=(?P<angle>0|90|180|270)'
+                location = r'LOC=(?P<x>[^,]+),(?P<y>[^,]+)'
+                # Both writer conventions are valid. Match the complete pair
+                # so duplicate, missing and unknown parameters remain errors.
+                values = (re.fullmatch(rotation + r',\s*' + location, parameters, re.I)
+                          or re.fullmatch(location + r',\s*' + rotation, parameters, re.I))
+                if not values:
+                    raise JobdeckError('Title ORIENT requires one LOC=x,y and one TITLEROT=0/90/180/270: ' + line)
                 deck['title_orients'].append({'level': level.upper(), 'kind': kind.upper(),
-                    'angle': int(angle), 'x': number(x), 'y': number(y), 'line': line_no})
+                    'angle': int(values['angle']), 'x': number(values['x']),
+                    'y': number(values['y']), 'line': line_no})
             elif head == 'CHIP':
                 match = re.fullmatch(r'([^,]+),\s*(.+)', body)
                 if not match or not re.fullmatch(
@@ -376,6 +385,7 @@ def _read_pattern(pya, source_path, emit, full_validation=False):
     info = {'file': str(source_path), **stamp, 'reader_dbu_um': source.dbu,
             'declared_extent_um': box_list(bounds),
             'actual_data_bbox_um': box_list(top.dbbox(data_layer)),
+            'actual_data_bbox_dbu': box_list(top.bbox(data_layer)),
             'declared_extent_dbu': box_list(top.bbox(boundary_layer)),
             'stored_shapes': stored_shapes}
     if full_validation:
@@ -385,6 +395,40 @@ def _read_pattern(pya, source_path, emit, full_validation=False):
         raise JobdeckError('Pattern changed while reading: ' + str(source_path))
     source.delete_layer(boundary_layer)
     return source, top, info
+
+
+def _validate_moved_pattern(pya, source_path, raw, layer, info, moved_stored, emit):
+    """Validate imported geometry without expanding normal shape arrays.
+
+    Native move_tree can split compressed records without changing shapes.
+    Only that uncommon case rereads the reference and counts array members.
+    The caller releases the emptied source layout before invoking this helper.
+    """
+    moved_bounds = box_list(raw.bbox(layer))
+    if moved_bounds != info['actual_data_bbox_dbu']:
+        raise JobdeckError('Pattern bounds changed during import: ' + source_path.name)
+    result = {'method': 'stored_records', 'stored_before': info['stored_shapes'],
+              'stored_after': moved_stored, 'bbox_dbu': moved_bounds}
+    if info['stored_shapes'] == moved_stored:
+        return result
+    emit('Validate expanded shapes after storage reorganization: {}'.format(source_path.name))
+    stamp = {key: info[key] for key in ('bytes', 'mtime_ns')}
+    if _file_stamp(source_path) != stamp:
+        raise JobdeckError('Pattern changed before import validation: ' + str(source_path))
+    reference, reference_top, reference_info = _read_pattern(pya, source_path, emit)
+    try:
+        if ({key: reference_info[key] for key in stamp} != stamp
+                or reference_info['actual_data_bbox_dbu'] != moved_bounds):
+            raise JobdeckError('Reference pattern changed during import validation: ' + source_path.name)
+        expected = hierarchy_shape_count(reference_top, reference.find_layer(1, 0))
+        actual = hierarchy_shape_count(raw, layer)
+        if expected != actual:
+            raise JobdeckError('Expanded shape count changed during import: {} ({} -> {})'.format(
+                source_path.name, expected, actual))
+        result.update(method='expanded_count_and_bounds', expanded_shapes=actual)
+        return result
+    finally:
+        reference._destroy()
 
 
 def validate_stream_envelope(path):
@@ -504,6 +548,9 @@ def convert(job_path, output_path, progress=None, *, validation='fast',
     source_numbers = {str(path): i for i, path in enumerate(unique_sources, 1)}
     largest = max(unique_sources, key=lambda path: path.stat().st_size)
     layout, largest_raw, largest_info = _read_pattern(pya, largest, emit, full_validation)
+    largest_info['import_validation'] = {'method': 'adopted_source',
+        'stored_before': largest_info['stored_shapes'], 'stored_after': largest_info['stored_shapes'],
+        'bbox_dbu': largest_info['actual_data_bbox_dbu']}
     emit('Use largest pattern as layout: {}'.format(largest.name))
     largest_raw.name = 'RAW_{:02d}_{}'.format(source_numbers[str(largest)], largest.stem)[:32]
     # Reinterpret raw integer coordinates once; AD/SF is applied only by the
@@ -533,13 +580,15 @@ def convert(job_path, output_path, progress=None, *, validation='fast',
             src.dbu = layout.dbu
             emit('Move pattern hierarchy: {}'.format(source_path.name))
             raw.move_tree(src_top)
+            # Release native source repositories before an exceptional reference
+            # reread; retaining them can otherwise create a third large copy.
+            src._destroy()
             emit('Count imported storage records: {}'.format(source_path.name))
             moved_shapes = sum(layout.cell(i).shapes(data_li).size()
                                for i in {raw.cell_index(), *raw.called_cells()})
-            if source_info['stored_shapes'] != moved_shapes:
-                raise JobdeckError('Shape count changed during import: ' + source_path.name)
+            source_info['import_validation'] = _validate_moved_pattern(
+                pya, source_path, raw, data_li, source_info, moved_shapes, emit)
             raw_cache[source_key] = (raw, source_info)
-            src._destroy()
         raw, info = raw_cache[source_key]
         if source_key not in reported_sources:
             report['patterns'].append(info)
@@ -607,7 +656,13 @@ def convert(job_path, output_path, progress=None, *, validation='fast',
     report['validation']['input_files'] = len(raw_cache)
     report['validation']['placements_expected'] = expected
     report['validation']['placements_actual'] = actual
-    report['validation']['source_import_stored_counts_match'] = True
+    report['validation']['source_import_stored_counts_match'] = all(
+        info['import_validation']['stored_before'] == info['import_validation']['stored_after']
+        for raw, info in raw_cache.values())
+    report['validation']['source_import_validated'] = True
+    report['validation']['source_import_expanded_fallbacks'] = [Path(info['file']).name
+        for raw, info in raw_cache.values()
+        if info['import_validation']['method'] == 'expanded_count_and_bounds']
     before = {str(level): {'bbox_um': box_list(top.dbbox(data_li))}
               for level, top in main_tops.items()}
     if full_validation:

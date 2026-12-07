@@ -159,6 +159,42 @@ class JobdeckParser(unittest.TestCase):
         self.assertEqual((chip["level"], chip["mirror"], chip["sf"]), ("2", True, .8))
         self.assertEqual(output_grid(deck), .0002)
 
+    def test_title_orient_accepts_both_parameter_orders(self):
+        for level in ('A', '2'):
+            for kind in ('MTITLE', 'NTITLE', 'TTITLE'):
+                for angle in (0, 90, 180, 270):
+                    parameters = (f'TITLEROT={angle},LOC=9000,20000',
+                                  f'LOC=9000,20000,TITLEROT={angle}')
+                    for params in parameters:
+                        with self.subTest(level=level, kind=kind, parameters=params):
+                            command = f'ORIENT {level},{kind},{params}'
+                            deck = parse_jobdeck(BASE.replace('CHIP ASYM', command + '\nCHIP ASYM'))
+                            orient, = deck['title_orients']
+                            self.assertEqual(orient, {'level': level, 'kind': kind,
+                                'angle': angle, 'x': 9000.0, 'y': 20000.0, 'line': 3})
+        deck = parse_jobdeck(BASE.replace('CHIP ASYM',
+            'ORIENT  A,MTITLE,LOC=9000,20000,TITLEROT=90\n'
+            'ORIENT  A,NTITLE,LOC=5000,14000,TITLEROT=90\nCHIP ASYM'))
+        self.assertEqual([(o['kind'], o['x'], o['y'], o['angle']) for o in deck['title_orients']],
+                         [('MTITLE', 9000, 20000, 90), ('NTITLE', 5000, 14000, 90)])
+
+    def test_title_orient_rejects_unknown_duplicate_missing_or_invalid_parameters(self):
+        cases = [
+            'LOC=9000,20000', 'TITLEROT=90',
+            'LOC=9000,TITLEROT=90', 'LOC=9000,20000,30000,TITLEROT=90',
+            'LOC=9000,20000,TITLEROT=90,TITLEROT=90',
+            'TITLEROT=90,LOC=9000,20000,LOC=9000,20000',
+            'LOC=9000,20000,ROT=90', 'TITLEROT=90,POSITION=9000,20000',
+            'LOC=9000,20000,TITLEROT=90,EXTRA=1',
+            'TITLEROT=45,LOC=9000,20000', 'LOC=9000,20000,TITLEROT=-90',
+            'LOC=9000,20000,TITLEROT=360', 'LOC=9000,20000,TITLEROT=90.0',
+            'LOC=9000,20000,TITLEROT=nan', 'TITLEROT=90,LOC=nan,20000',
+            'LOC=9000,inf,TITLEROT=90', 'TITLEROT=90,LOC=,20000',
+        ]
+        for params in cases:
+            with self.subTest(parameters=params), self.assertRaisesRegex(JobdeckError, 'JB line 3:'):
+                parse_jobdeck(BASE.replace('CHIP ASYM', 'ORIENT A,MTITLE,' + params + '\nCHIP ASYM'))
+
     def test_direct_names_and_ambiguous_aliases(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -294,6 +330,112 @@ for extension in ('oas', 'gds'):
 (root/'passed.txt').write_text('OK')
 """.replace("PROJECT", repr(str(ROOT))).replace("WORK", repr(str(root)))
                               .replace("DECK", repr(BASE)), encoding="utf-8")
+            result = subprocess.run(
+                [str(executable), "-b", "-r", str(script)],
+                env=dict(os.environ, KLAYOUT_HOME=str(root / "home")),
+                capture_output=True, timeout=45,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            self.assertTrue((root / "passed.txt").exists(), result.stderr.decode(errors="replace"))
+
+    def test_native_import_reorganization_fallback_and_real_geometry_failures(self):
+        try:
+            executable = _klayout_executable()
+        except FileNotFoundError:
+            self.skipTest("Desktop KLayout required")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = root / "import_validation.py"
+            script.write_text("""
+import sys
+from pathlib import Path
+import pya
+sys.path.insert(0, PROJECT)
+import jdv.engine as engine
+root=Path(WORK).resolve()
+for name,boxes in [('MARK',[(0,0,10,10),(40,40,60,60),(90,90,100,100)]),
+                   ('SEED',[(i*2,0,i*2+1,1) for i in range(100)])]:
+    layout=pya.Layout(False)
+    layout.dbu=.001
+    cell=layout.create_cell(name)
+    cell.shapes(layout.layer(65000,0)).insert(pya.Box(0,0,200,200))
+    for box in boxes:
+        cell.shapes(layout.layer(1,0)).insert(pya.Box(*box))
+    stream=root/(name+'.gds')
+    layout.write(str(stream))
+    stream.rename(root/(name+'.00'))
+    layout._destroy()
+assert (root/'SEED.00').stat().st_size>(root/'MARK.00').stat().st_size
+job=root/'mask.JB'
+job.write_text('SLICE TEST,17\\nOPTION PA,M\\nCHIP SEED,(1,SEED.00,AD=0.001)\\nROWS 1000/1000\\nCHIP MARK,(1,MARK.00,AD=0.001)\\nROWS 2000/2000\\nEND\\n',encoding='utf-8')
+original_read=engine._read_pattern
+reads=[]
+def reorganized(*args,**kwargs):
+    source,top,info=original_read(*args,**kwargs)
+    reads.append(Path(args[1]).name)
+    if Path(args[1]).name=='MARK.00' and reads.count('MARK.00')==1:
+        # Model native compact-record splitting independently of the expanded
+        # geometry. The real MEBES regression is verified on the user's copy.
+        info['stored_shapes']=1
+    return source,top,info
+engine._read_pattern=reorganized
+report=engine.convert(job,root/'mask.oas',progress=lambda message:None)
+engine._read_pattern=original_read
+assert reads==['SEED.00','MARK.00','MARK.00'],reads
+assert report['validation']['source_import_validated']
+assert report['validation']['source_import_stored_counts_match'] is False
+assert report['validation']['source_import_expanded_fallbacks']==['MARK.00']
+mark=next(p for p in report['patterns'] if Path(p['file']).name=='MARK.00')
+assert mark['import_validation']=={'method':'expanded_count_and_bounds',
+    'stored_before':1,'stored_after':3,'bbox_dbu':[0,0,100,100],'expanded_shapes':3}
+path=root/'MARK.00'
+source,top,info=original_read(pya,path,lambda message:None)
+target=pya.Layout(False)
+target.dbu=source.dbu
+raw=target.create_cell('RAW')
+raw.move_tree(top)
+source._destroy()
+layer=target.find_layer(1,0)
+def unexpected(*args,**kwargs):
+    raise AssertionError('Normal stored-count validation unexpectedly expanded or reread geometry')
+old_count=engine.hierarchy_shape_count
+engine._read_pattern=unexpected
+engine.hierarchy_shape_count=unexpected
+assert engine._validate_moved_pattern(pya,path,raw,layer,info,3,lambda message:None)['method']=='stored_records'
+engine._read_pattern=original_read
+engine.hierarchy_shape_count=old_count
+compact_info=dict(info,stored_shapes=1)
+# Deleting only an interior shape preserves bounds but must fail the fallback.
+raw.shapes(layer).clear()
+raw.shapes(layer).insert(pya.Box(0,0,10,10))
+raw.shapes(layer).insert(pya.Box(90,90,100,100))
+assert raw.bbox(layer)==pya.Box(0,0,100,100)
+try:
+    engine._validate_moved_pattern(pya,path,raw,layer,compact_info,2,lambda message:None)
+except engine.JobdeckError as error:
+    assert 'Expanded shape count changed' in str(error),str(error)
+else:
+    raise AssertionError('A lost interior shape was accepted')
+raw.shapes(layer).insert(pya.Box(40,40,60,60))
+# The geometry remains unchanged, but a modified source cannot be a reference.
+with path.open('ab') as stream:
+    stream.write(b'changed')
+try:
+    engine._validate_moved_pattern(pya,path,raw,layer,compact_info,3,lambda message:None)
+except engine.JobdeckError as error:
+    assert 'changed before import validation' in str(error),str(error)
+else:
+    raise AssertionError('Modified reference source was accepted')
+raw.shapes(layer).insert(pya.Box(110,110,120,120))
+try:
+    engine._validate_moved_pattern(pya,path,raw,layer,compact_info,4,lambda message:None)
+except engine.JobdeckError as error:
+    assert 'bounds changed' in str(error),str(error)
+else:
+    raise AssertionError('Changed coordinates were accepted')
+target._destroy()
+(root/'passed.txt').write_text('OK')
+""".replace("PROJECT", repr(str(ROOT))).replace("WORK", repr(str(root))), encoding="utf-8")
             result = subprocess.run(
                 [str(executable), "-b", "-r", str(script)],
                 env=dict(os.environ, KLAYOUT_HOME=str(root / "home")),
